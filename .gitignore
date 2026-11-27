@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+runs/
+outputs/
+datasets/raw/
+datasets/yolo/
+*.pt
+*.onnx

@@ -1,0 +1,14 @@
+# Nhóm hành vi để thống kê mức độ tập trung của lớp.
+focused: [raising_hand, writing, reading, looking_front]
+distracted: [using_phone, sleeping, talking, turning_head]
+
+# Tên hiển thị tiếng Việt
+labels_vi:
+  raising_hand: Giơ tay
+  writing: Viết bài
+  reading: Đọc sách
+  using_phone: Dùng điện thoại
+  sleeping: Ngủ gật
+  talking: Nói chuyện
+  looking_front: Nhìn bảng
+  turning_head: Quay đầu
