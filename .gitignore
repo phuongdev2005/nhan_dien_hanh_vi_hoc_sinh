@@ -6,3 +6,4 @@ datasets/raw/
 datasets/yolo/
 *.pt
 *.onnx
+*.zip
