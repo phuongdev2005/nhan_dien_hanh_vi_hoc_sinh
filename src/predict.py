@@ -22,18 +22,12 @@ from collections import Counter
 from pathlib import Path
 
 import cv2
-import yaml
 from ultralytics import YOLO
 
+from behavior_config import ROOT, load_config
 from behavior_tracker import BehaviorSmoother, StudentLog
 
-ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FPS = 25.0  # dùng cho webcam/RTSP khi không đọc được FPS
-
-
-def load_config():
-    cfg = yaml.safe_load((ROOT / "configs/behaviors.yaml").read_text(encoding="utf-8"))
-    return set(cfg["focused"]), set(cfg["distracted"]), cfg.get("labels_vi", {})
 
 
 def source_fps(source) -> float:
@@ -72,6 +66,7 @@ def main():
     model = YOLO(args.weights)
     names = model.names
     state_names = list(names.values())
+    has_focus_groups = bool(focused.intersection(state_names) and distracted.intersection(state_names))
 
     source = int(args.source) if args.source.isdigit() else args.source
     fps = source_fps(source)
@@ -123,10 +118,11 @@ def main():
             n_d = sum(v for k, v in frame_states.items() if k in distracted)
             ratio = n_f / (n_f + n_d) if (n_f + n_d) else 0.0
             frame_w.writerow([frame_idx, round(frame_idx / fps, 2), len(boxes),
-                              *[frame_states.get(s, 0) for s in state_names], round(ratio, 3)])
+                              *[frame_states.get(s, 0) for s in state_names], round(ratio, 3) if has_focus_groups and n_f + n_d else ""])
 
-            cv2.putText(frame, f"Tap trung: {ratio:.0%}  ({n_f} / {n_f + n_d} hoc sinh)",
-                        (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            if has_focus_groups and n_f + n_d:
+                cv2.putText(frame, f"Tap trung: {ratio:.0%}  ({n_f} / {n_f + n_d} hoc sinh)",
+                            (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
 
             if writer is None and not isinstance(source, int):
                 h, w = frame.shape[:2]
@@ -156,13 +152,13 @@ def main():
 
     f_total = sum(v for k, v in totals.items() if k in focused)
     d_total = sum(v for k, v in totals.items() if k in distracted)
-    if f_total + d_total:
+    if has_focus_groups and f_total + d_total:
         print(f"Tỉ lệ tập trung trung bình của lớp: {f_total / (f_total + d_total):.1%}")
     print("Thời gian theo trạng thái (số giây x học sinh):")
     for k, v in totals.most_common():
         print(f"  {labels_vi.get(k, k)}: {v / fps:.0f}s")
 
-    ranked = sorted((r for r in rows if r["visible_s"] >= 10), key=lambda r: r["focus_ratio"])
+    ranked = sorted((r for r in rows if has_focus_groups and r["visible_s"] >= 10), key=lambda r: r["focus_ratio"])
     if ranked:
         print("Học sinh có tỉ lệ tập trung thấp nhất:")
         for r in ranked[:5]:

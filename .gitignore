@@ -7,3 +7,4 @@ datasets/yolo/
 *.pt
 *.onnx
 *.zip
+datasets/classroom3/

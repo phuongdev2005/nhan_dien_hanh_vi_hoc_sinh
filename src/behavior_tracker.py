@@ -6,6 +6,8 @@
   Nhờ vậy một frame nhiễu (ví dụ "quay đầu" xen giữa "đọc sách") không làm đổi trạng thái.
 - Cộng dồn số giây ở mỗi trạng thái cho từng ID.
 """
+from __future__ import annotations
+
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 
@@ -44,12 +46,12 @@ class StudentLog:
         self.distracted = distracted
         self.students: dict[int, StudentStats] = {}
 
-    def add(self, tid: int, frame_idx: int, state: str) -> None:
+    def add(self, tid: int, frame_idx: int, state: str, duration: float | None = None) -> None:
         st = self.students.get(tid)
         if st is None:
             st = self.students[tid] = StudentStats(first_frame=frame_idx, last_frame=frame_idx)
         st.last_frame = frame_idx
-        st.seconds[state] += self.dt
+        st.seconds[state] += self.dt if duration is None else duration
 
     def focus_ratio(self, st: StudentStats) -> float:
         f = sum(v for k, v in st.seconds.items() if k in self.focused)
@@ -58,6 +60,7 @@ class StudentLog:
 
     def rows(self, fps: float, states: list[str]) -> list[dict]:
         out = []
+        has_focus_groups = bool(self.focused.intersection(states) and self.distracted.intersection(states))
         for tid in sorted(self.students):
             st = self.students[tid]
             out.append({
@@ -65,7 +68,7 @@ class StudentLog:
                 "first_time_s": round(st.first_frame / fps, 2),
                 "last_time_s": round(st.last_frame / fps, 2),
                 "visible_s": round(sum(st.seconds.values()), 2),
-                "focus_ratio": round(self.focus_ratio(st), 3),
+                "focus_ratio": round(self.focus_ratio(st), 3) if has_focus_groups else "",
                 **{f"{s}_s": round(st.seconds.get(s, 0.0), 2) for s in states},
             })
         return out
