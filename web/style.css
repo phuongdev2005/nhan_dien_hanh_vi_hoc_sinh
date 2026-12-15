@@ -603,3 +603,55 @@ dialog .muted {
 .epoch-figure svg { display: block; width: 100%; }
 .epoch-figure text { fill: var(--muted); font-size: 13px; }
 .epoch-figure figcaption { margin-top: 4px; }
+
+.clean-summary, #issueList {
+  display: grid;
+  gap: 14px;
+  margin: 20px 0 12px;
+}
+.clean-summary {
+  grid-template-columns: repeat(3, 1fr);
+  padding: 18px;
+  border-radius: 10px;
+  color: var(--muted);
+  background: #eff5f2;
+  font-size: 14px;
+}
+.clean-summary strong {
+  display: block;
+  font-size: 26px;
+  color: var(--teal);
+  margin-bottom: 4px;
+}
+#issueList { grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); }
+.issue-card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.issue-card .samples { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+.issue-card img { object-fit: contain; max-height: 300px; }
+.issue-choice, .auto-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 14px;
+  font-size: 14px;
+  font-weight: 600;
+  gap: 6px;
+}
+.issue-choice { cursor: pointer; }
+.issue-choice input { accent-color: var(--teal); width: 17px; height: 17px; }
+.auto-tag { padding: 6px 10px; background: #fff1ce; border-radius: 6px; color: #784812; }
+.clean-actions {
+  display: flex;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#issuePages { flex-wrap: wrap; justify-content: center; }
+#cleanPath { margin-top: 12px; overflow-wrap: anywhere; }
+#issueFilter { max-width: 100%; }

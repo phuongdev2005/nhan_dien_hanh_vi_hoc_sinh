@@ -8,9 +8,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import yaml
+
 from observation import Observation, jpeg, open_capture
 from behavior_config import ROOT, behavior_catalog
-from training import inspect_dataset
+from training import DatasetScan
 
 STATIC = ROOT / "web"
 LIMIT = 2 * 1024**3
@@ -46,7 +48,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = urlsplit(self.path).path
-        if path in {"/", "/app.js", "/training.js", "/style.css"}:
+        if path in {"/", "/app.js", "/training.js", "/cleaning.js", "/style.css"}:
             file = STATIC / ("index.html" if path == "/" else path[1:])
             if not file.is_file():
                 return self.send({"error": "Không tìm thấy tệp."}, status=404)
@@ -101,15 +103,41 @@ class Handler(BaseHTTPRequestHandler):
                 raise
         return f.name
 
+    def dataset_request(self, action):
+        if action == "check":
+            scan = DatasetScan(ROOT)
+            self.server.scan = scan
+            return scan.report()
+        size = int(self.headers.get("Content-Length", 0))
+        if not 0 < size <= 2 * 1024**2:
+            raise ValueError("Yêu cầu làm sạch không hợp lệ.")
+        data = json.loads(self.rfile.read(size))
+        scan = self.server.scan
+        if not isinstance(data, dict) or not scan or data.get("scan") != scan.id:
+            raise ValueError("Phiên kiểm tra đã thay đổi. Hãy quét lại.")
+        if action == "preview":
+            index = data.get("id")
+            if type(index) is not int or not 0 <= index < len(scan.items):
+                raise ValueError("Mã ảnh không hợp lệ.")
+            return {"image": scan.preview(index)}
+        return scan.export(data.get("selected"))
+
     def do_POST(self):
         if not self.allowed(True):
             return
         path = urlsplit(self.path).path
-        if path == "/api/training/check":
+        if path in {"/api/training/check", "/api/training/preview", "/api/training/clean"}:
+            preview = path.endswith("/preview")
+            if not preview and not self.server.dataset_lock.acquire(blocking=False):
+                return self.send({"error": "Đang xử lý dữ liệu. Hãy thử lại sau."}, status=409)
             try:
-                return self.send(inspect_dataset(ROOT))
-            except (KeyError, ValueError, OSError) as exc:
-                return self.send({"error": f"Không thể kiểm tra bộ dữ liệu. {exc}"}, status=400)
+                result = self.dataset_request(path.rsplit("/", 1)[1])
+            except (KeyError, TypeError, ValueError, OSError, yaml.YAMLError) as exc:
+                return self.send({"error": f"Không thể xử lý bộ dữ liệu. {exc}"}, status=400)
+            finally:
+                if not preview:
+                    self.server.dataset_lock.release()
+            return self.send(result)
         trial = path == "/api/training/trial"
         with self.server.lock:
             current = self.server.current
@@ -176,6 +204,8 @@ def main():
     server.labels = {c["name"]: c["label"] for c in server.classes}
     server.current = None
     server.lock = threading.Lock()
+    server.scan = None
+    server.dataset_lock = threading.Lock()
     server.output = ROOT / "outputs" / "sessions"
     print(f"Mở giao diện tại http://127.0.0.1:{server.server_port}", flush=True)
     with tempfile.TemporaryDirectory() as server.temp, server:

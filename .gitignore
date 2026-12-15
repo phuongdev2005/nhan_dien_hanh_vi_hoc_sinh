@@ -8,3 +8,21 @@ datasets/yolo/
 *.onnx
 *.zip
 datasets/classroom3/
+datasets/cleaned/
+# macOS
+.DS_Store
+
+# Python
+*.pyc
+*.pyo
+
+# Environment
+.env
+.env.*
+
+# Dataset cache
+*.cache
+
+# IDE
+.idea/
+.vscode/

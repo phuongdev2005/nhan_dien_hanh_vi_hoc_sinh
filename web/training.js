@@ -1,66 +1,11 @@
 "use strict";
 
-function renderDataset(data) {
-  const result = el("datasetResults");
-  result.replaceChildren();
-  message("checkStatus", data.error_count
-    ? `Cần xử lý ${data.error_count} lỗi trước khi train.`
-    : "Đã kiểm tra xong. Dữ liệu đạt yêu cầu về cấu trúc và nhãn.");
-  const splits = Object.entries(data.splits);
-  if (splits.length) {
-    const table = element("table");
-    const heading = table.createTHead().insertRow();
-    for (const name of ["Tập", "Ảnh", ...data.classes.map(c => c.label), "Nhãn rỗng"]) {
-      heading.append(element("th", name));
-    }
-    const body = table.createTBody();
-    for (const [split, row] of splits) {
-      const tr = body.insertRow();
-      for (const value of [split, row.images, ...row.counts, row.backgrounds]) {
-        tr.insertCell().textContent = value;
-      }
-    }
-    const wrap = element("div", undefined, "tablewrap");
-    wrap.append(table);
-    result.append(wrap);
-  }
-  for (const detail of [...data.errors, ...data.warnings]) {
-    result.append(element("p", detail, "data-issue"));
-  }
-  if (data.error_count > data.errors.length) {
-    result.append(element("p", `Hiển thị ${data.errors.length} lỗi đầu tiên.`, "muted"));
-  }
-  const gallery = element("div", undefined, "samples");
-  for (const [split, row] of splits) {
-    if (!row.sample) continue;
-    const item = element("figure");
-    const img = element("img");
-    img.src = row.sample.image;
-    img.alt = "Ảnh có khung gán nhãn trong tập " + split;
-    item.append(img, element("figcaption", split + " · " + row.sample.name));
-    gallery.append(item);
-  }
-  result.append(gallery);
-}
-
-el("checkData").onclick = async () => {
-  el("checkData").disabled = true;
-  el("datasetResults").replaceChildren();
-  message("checkStatus", "Đang đọc ảnh và kiểm tra nhãn…");
-  try {
-    const response = await api("/api/training/check", post({}));
-    renderDataset(await response.json());
-  } catch (e) {
-    message("checkStatus", e.message);
-  } finally {
-    el("checkData").disabled = false;
-  }
-};
-
 function updateCommand() {
   const form = el("commandForm");
-  el("trainCommand").textContent = form.checkValidity()
-    ? ["python src/train.py --data configs/data.yaml",
+  const data = el("trainData").value;
+  el("copyTrain").disabled = !data || !form.checkValidity();
+  el("trainCommand").textContent = !data ? "Bản sạch chưa đủ dữ liệu để train. Xem báo cáo ở trên." : form.checkValidity()
+    ? ["python src/train.py --data", data,
        "--model", el("trainModel").value, "--device", el("device").value,
        "--epochs", String(el("epochs").valueAsNumber), "--name", el("runName").value].join(" ")
     : "";
@@ -69,6 +14,7 @@ function updateCommand() {
 el("commandForm").oninput = updateCommand;
 el("commandForm").onsubmit = async (event) => {
   event.preventDefault();
+  if (el("copyTrain").disabled) return;
   try {
     await navigator.clipboard.writeText(el("trainCommand").textContent);
     message("copyStatus", "Đã sao chép lệnh.");
