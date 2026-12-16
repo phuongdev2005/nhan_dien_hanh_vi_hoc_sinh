@@ -1,6 +1,7 @@
 """Giao diện quan sát lớp, chỉ phục vụ trên máy chạy mô hình."""
 import argparse
 import json
+import math
 import mimetypes
 import tempfile
 import threading
@@ -10,12 +11,31 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from observation import Observation, jpeg, open_capture
+from observation import ModelCache, Observation, VALID_TRACKERS, cleanup_sessions, jpeg, open_capture
 from behavior_config import ROOT, behavior_catalog
 from training import DatasetScan
+from two_stage import auto_device, resolve_person_weights, resolve_pose_weights
 
 STATIC = ROOT / "web"
 LIMIT = 2 * 1024**3
+
+
+def resolve_default_weights(root: Path = ROOT) -> Path:
+    """Ưu tiên runs/behavior/weights/best.pt, nếu chưa có thì lấy best.pt mới nhất trong runs/."""
+    preferred = root / "runs/behavior/weights/best.pt"
+    if preferred.is_file():
+        return preferred
+    candidates = [p for p in root.glob("runs/*/weights/best.pt") if p.is_file()]
+    if candidates:
+        return max(candidates, key=lambda p: p.stat().st_mtime)
+    return preferred
+
+
+def display_weights(path: Path, root: Path = ROOT) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.name
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,8 +76,17 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             session = self.server.current
             if path == "/api/status":
-                return self.send({"session": session.status if session else None,
-                                  "classes": self.server.classes, "labels": self.server.labels, "ready": self.server.weights.is_file()})
+                return self.send({
+                    "session": session.status if session else None,
+                    "classes": self.server.classes,
+                    "labels": self.server.labels,
+                    "ready": self.server.weights.is_file(),
+                    "weights": display_weights(self.server.weights) if self.server.weights.is_file() else "",
+                    "stage1_weights": display_weights(self.server.pose_weights) if self.server.pose_weights else (
+                        display_weights(self.server.person_weights) if self.server.person_weights else ""
+                    ),
+                    "defaults": self.server.defaults,
+                })
         if session and path.startswith("/api/" + session.id + "/"):
             part = path.rsplit("/", 1)[-1]
             try:
@@ -72,6 +101,87 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": str(exc)}, status=404)
         self.send({"error": "Không tìm thấy kết quả."}, status=404)
 
+    def header_int(self, name, default=0):
+        raw = self.headers.get(name)
+        if raw is None or raw == "":
+            return default
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError(f"Tham số {name} không hợp lệ.") from None
+
+    def _parse_conf(self, header_name, fallback, label):
+        raw = self.headers.get(header_name)
+        if not raw:
+            return fallback
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f"{label} không hợp lệ.") from None
+        if not math.isfinite(value) or not 0.05 <= value <= 0.95:
+            raise ValueError(f"{label} phải từ 0,05 đến 0,95.")
+        return round(value, 3)
+
+    def _parse_bool(self, header_name, fallback, label):
+        raw = self.headers.get(header_name)
+        if raw is None or raw == "":
+            return fallback
+        low = raw.lower()
+        if low in {"1", "true"}:
+            return True
+        if low in {"0", "false"}:
+            return False
+        raise ValueError(f"Tùy chọn {label} không hợp lệ.")
+
+    def inference_options(self):
+        defaults = self.server.defaults
+        conf = self._parse_conf("X-Conf", defaults["conf"], "Ngưỡng tập trung")
+        distracted_conf = self._parse_conf("X-Distracted-Conf", defaults["distracted_conf"], "Ngưỡng mất tập trung")
+
+        imgsz_raw = self.headers.get("X-Imgsz")
+        if imgsz_raw:
+            imgsz = self.header_int("X-Imgsz")
+            if imgsz != 0 and not 320 <= imgsz <= 1920:
+                raise ValueError("Kích thước ảnh (imgsz) phải từ 320 đến 1920 hoặc 0 để tự động.")
+        else:
+            imgsz = defaults["imgsz"]
+
+        tracker = self.headers.get("X-Tracker") or defaults["tracker"]
+        if tracker not in VALID_TRACKERS:
+            raise ValueError("Bộ theo dõi phải là bytetrack.yaml hoặc botsort.yaml.")
+
+        agnostic_nms = self._parse_bool("X-Agnostic-Nms", defaults["agnostic_nms"], "gộp khung (agnostic NMS)")
+        use_stage1 = self._parse_bool("X-Person-Tracker", defaults["person_tracker"], "nhận diện 2 tầng")
+        pose_weights = self.server.pose_weights if use_stage1 else None
+        person_weights = self.server.person_weights if use_stage1 else None
+
+        fps_raw = self.headers.get("X-Target-Fps")
+        if fps_raw is not None and fps_raw != "":
+            try:
+                target_fps = float(fps_raw)
+            except ValueError:
+                raise ValueError("Tốc độ phân tích (FPS) không hợp lệ.") from None
+            if not math.isfinite(target_fps) or not (target_fps == 0 or 1.0 <= target_fps <= 60.0):
+                raise ValueError("Tốc độ phân tích phải bằng 0 (mọi frame) hoặc từ 1 đến 60 FPS.")
+        else:
+            target_fps = defaults["target_fps"]
+
+        return {
+            "conf": conf,
+            "distracted_conf": distracted_conf,
+            "imgsz": imgsz or None,
+            "tracker": tracker,
+            "agnostic_nms": agnostic_nms,
+            "device": self.server.device,
+            "sample_interval": self.server.sample_interval,
+            "pose_weights": pose_weights,
+            "person_weights": person_weights,
+            "person_conf": self.server.person_conf,
+            "window_sec": self.server.window_sec,
+            "target_fps": target_fps,
+            "model_cache": self.server.model_cache,
+        }
+
     def source(self, video_size=None):
         kind = self.headers.get("X-Source-Type")
         if kind == "webcam":
@@ -83,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
             return url, "Camera IP"
         if kind != "file":
             raise ValueError("Chọn nguồn video hợp lệ.")
-        size = int(self.headers.get("Content-Length", 0)) if video_size is None else video_size
+        size = self.header_int("Content-Length", 0) if video_size is None else video_size
         if not 0 < size <= LIMIT:
             raise ValueError("Chọn tệp video từ 1 byte đến 2 GB.")
         name = Path(unquote(self.headers.get("X-File-Name", "video.mp4"))).name
@@ -108,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
             scan = DatasetScan(ROOT)
             self.server.scan = scan
             return scan.report()
-        size = int(self.headers.get("Content-Length", 0))
+        size = self.header_int("Content-Length", 0)
         if not 0 < size <= 2 * 1024**2:
             raise ValueError("Yêu cầu làm sạch không hợp lệ.")
         data = json.loads(self.rfile.read(size))
@@ -138,68 +248,154 @@ class Handler(BaseHTTPRequestHandler):
                 if not preview:
                     self.server.dataset_lock.release()
             return self.send(result)
-        trial = path == "/api/training/trial"
+
         with self.server.lock:
             current = self.server.current
-            active = current and current.status["phase"] in {"starting", "running"}
             if current and path == f"/api/{current.id}/stop":
                 current.stop.set()
                 return self.send({"ok": True})
-            if path not in {"/api/start", "/api/preview"} and not trial:
-                return self.send({"error": "Yêu cầu không hợp lệ."}, status=404)
-            if active:
-                return self.send({"error": "Hãy dừng phiên đang chạy trước."}, status=409)
-            if path == "/api/start" and not self.server.weights.is_file():
-                return self.send({"error": "Chưa tìm thấy best.pt. Hãy cấu hình trọng số để phân tích nguồn thật."}, status=409)
-            temporary = []
-            try:
-                weights = self.server.weights
-                video_size = None
-                if trial:
-                    model_size = int(self.headers.get("X-Model-Bytes", 0))
-                    video_size = int(self.headers.get("Content-Length", 0)) - model_size
-                    if self.headers.get("X-Source-Type") != "file" or not 0 < video_size <= LIMIT:
-                        raise ValueError("Chọn video từ 1 byte đến 2 GB.")
-                    if not 0 < model_size <= 512 * 1024**2:
-                        raise ValueError("Chọn trọng số .pt từ 1 byte đến 512 MB.")
-                    weights = Path(self.receive_file(model_size, ".pt"))
-                    temporary.append(weights)
-                elif "X-Model-Bytes" in self.headers:
+            active = bool(current and current.status["phase"] in {"starting", "running"})
+
+        trial = path == "/api/training/trial"
+        if path not in {"/api/start", "/api/preview"} and not trial:
+            return self.send({"error": "Yêu cầu không hợp lệ."}, status=404)
+        if active:
+            return self.send({"error": "Hãy dừng phiên đang chạy trước."}, status=409)
+        if path == "/api/start" and not self.server.weights.is_file():
+            return self.send({"error": "Chưa tìm thấy best.pt. Hãy cấu hình trọng số để phân tích nguồn thật."}, status=409)
+
+        # Nhận tệp tải lên và xem thử camera bên ngoài khóa để không chặn /api/status.
+        temporary = []
+        try:
+            weights = self.server.weights
+            video_size = None
+            options = None
+            if path == "/api/preview":
+                if "X-Model-Bytes" in self.headers:
                     raise ValueError("Chỉ nạp mô hình trong mục Huấn luyện.")
-                if path == "/api/preview" and self.headers.get("X-Source-Type") not in {"webcam", "rtsp"}:
+                if self.headers.get("X-Source-Type") not in {"webcam", "rtsp"}:
                     raise ValueError("Chọn camera để xem thử.")
-                source, name = self.source(video_size)
-                uploaded = self.headers.get("X-Source-Type") == "file"
-                if uploaded:
-                    temporary.append(Path(source))
-                if path == "/api/preview":
-                    cap = open_capture(source)
-                    try:
-                        ok, frame = cap.read()
-                        if not ok:
-                            raise ValueError("Không đọc được camera. Kiểm tra kết nối và quyền truy cập.")
-                        return self.send(jpeg(frame), "image/jpeg")
-                    finally:
-                        cap.release()
+                source, _ = self.source()
+                cap = open_capture(source)
+                try:
+                    ok, frame = cap.read()
+                    if not ok:
+                        raise ValueError("Không đọc được camera. Kiểm tra kết nối và quyền truy cập.")
+                    return self.send(jpeg(frame), "image/jpeg")
+                finally:
+                    cap.release()
+
+            options = self.inference_options()
+            if trial:
+                model_size = self.header_int("X-Model-Bytes", 0)
+                video_size = self.header_int("Content-Length", 0) - model_size
+                if self.headers.get("X-Source-Type") != "file" or not 0 < video_size <= LIMIT:
+                    raise ValueError("Chọn video từ 1 byte đến 2 GB.")
+                if not 0 < model_size <= 512 * 1024**2:
+                    raise ValueError("Chọn trọng số .pt từ 1 byte đến 512 MB.")
+                weights = Path(self.receive_file(model_size, ".pt"))
+                temporary.append(weights)
+            elif "X-Model-Bytes" in self.headers:
+                raise ValueError("Chỉ nạp mô hình trong mục Huấn luyện.")
+
+            source, name = self.source(video_size)
+            uploaded = self.headers.get("X-Source-Type") == "file"
+            if uploaded:
+                temporary.append(Path(source))
+
+            with self.server.lock:
+                current = self.server.current
+                if current and current.status["phase"] in {"starting", "running"}:
+                    return self.send({"error": "Hãy dừng phiên đang chạy trước."}, status=409)
                 session = Observation(self.server.output, ("Chạy thử · " if trial else "") + name)
-                threading.Thread(target=session.run, args=(weights, source, uploaded, trial), daemon=True).start()
-                temporary.clear()  # Phiên chịu trách nhiệm dọn tệp sau khi xử lý.
                 self.server.current = session
+                threading.Thread(
+                    target=session.run,
+                    args=(weights, source, uploaded, trial),
+                    kwargs=options,
+                    daemon=True,
+                ).start()
+                temporary.clear()  # Phiên chịu trách nhiệm dọn tệp sau khi xử lý.
+                cleanup_sessions(self.server.output, keep=self.server.max_sessions, active_id=session.id)
                 self.send(session.status)
-            except (ValueError, OSError) as exc:
-                self.send({"error": str(exc)}, status=400)
-            finally:
-                for file in temporary:
-                    file.unlink(missing_ok=True)
+        except (ValueError, OSError) as exc:
+            self.send({"error": str(exc)}, status=400)
+        finally:
+            for file in temporary:
+                file.unlink(missing_ok=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, default=ROOT / "runs/behavior/weights/best.pt")
+    parser.add_argument("--weights", type=Path, default=None,
+                        help="đường dẫn best.pt (mặc định tự tìm best.pt mới nhất trong runs/)")
+    parser.add_argument("--pose-weights", type=Path, default=None,
+                        help="trọng số YOLO-Pose cho tầng 1 (mặc định tự dùng/tải yolo11n-pose.pt)")
+    parser.add_argument("--person-weights", type=Path, default=None,
+                        help="trọng số YOLO person dự phòng khi chạy offline (mặc định tự tìm yolo11n.pt)")
+    parser.add_argument("--person-tracker", action=argparse.BooleanOptionalAction, default=True,
+                        help="bật chế độ 2 tầng: YOLO-Pose bắt đủ học sinh + khớp xương + best.pt")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--conf", type=float, default=0.30, help="ngưỡng tin cậy nhóm tập trung (0.05–0.95)")
+    parser.add_argument("--distracted-conf", type=float, default=0.20,
+                        help="ngưỡng tin cậy nhóm mất tập trung (0.05–0.95)")
+    parser.add_argument("--person-conf", type=float, default=0.25,
+                        help="ngưỡng tin cậy phát hiện học sinh ở tầng 1 (0.05–0.95)")
+    parser.add_argument("--window-sec", type=float, default=0.8,
+                        help="cửa sổ làm mượt hành vi theo thời gian (giây)")
+    parser.add_argument("--target-fps", type=float, default=8.0,
+                        help="tốc độ phân tích cho video có sẵn (FPS; 0 = xử lý đủ mọi frame)")
+    parser.add_argument("--imgsz", type=int, default=0,
+                        help="kích thước ảnh suy luận (0 = tự lấy theo mô hình, vd 800)")
+    parser.add_argument("--tracker", choices=VALID_TRACKERS, default="bytetrack.yaml")
+    parser.add_argument("--agnostic-nms", action=argparse.BooleanOptionalAction, default=True,
+                        help="gộp khung trùng nhau giữa các lớp trên cùng một học sinh")
+    parser.add_argument("--device", default=None, help="'0', 'mps', 'cpu' (mặc định tự chọn GPU)")
+    parser.add_argument("--max-sessions", type=int, default=5,
+                        help="số phiên cũ tối đa giữ lại trong outputs/sessions")
+    parser.add_argument("--sample-interval", type=float, default=0.25,
+                        help="khoảng cách lưu khung hình xem lại (giây)")
     args = parser.parse_args()
+    for flag, val in (("--conf", args.conf), ("--distracted-conf", args.distracted_conf), ("--person-conf", args.person_conf)):
+        if not 0.05 <= val <= 0.95:
+            raise SystemExit(f"{flag} phải nằm trong [0.05, 0.95].")
+    if args.imgsz != 0 and not 320 <= args.imgsz <= 1920:
+        raise SystemExit("--imgsz phải bằng 0 (tự động) hoặc nằm trong [320, 1920].")
+    if args.target_fps != 0 and not 1.0 <= args.target_fps <= 60.0:
+        raise SystemExit("--target-fps phải bằng 0 (mọi frame) hoặc nằm trong [1, 60].")
+    if args.sample_interval < 0.05:
+        raise SystemExit("--sample-interval phải >= 0.05 giây.")
+    if args.window_sec <= 0:
+        raise SystemExit("--window-sec phải > 0.")
+    if args.max_sessions < 0:
+        raise SystemExit("--max-sessions phải >= 0.")
+
+    weights = (args.weights if args.weights is not None else resolve_default_weights(ROOT)).resolve()
+    pose_weights = (args.pose_weights if args.pose_weights is not None else resolve_pose_weights(ROOT)).resolve()
+    person_weights = args.person_weights.resolve() if args.person_weights is not None else resolve_person_weights(ROOT)
+    if person_weights is not None and not person_weights.is_file():
+        person_weights = None
+
+    effective_device = auto_device(args.device)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    server.weights = args.weights.resolve()
+    server.weights = weights
+    server.pose_weights = pose_weights
+    server.person_weights = person_weights
+    server.person_conf = round(args.person_conf, 3)
+    server.window_sec = args.window_sec
+    server.defaults = {
+        "conf": round(args.conf, 3),
+        "distracted_conf": round(args.distracted_conf, 3),
+        "imgsz": args.imgsz,
+        "tracker": args.tracker,
+        "agnostic_nms": bool(args.agnostic_nms),
+        "person_tracker": bool(args.person_tracker),
+        "target_fps": args.target_fps,
+    }
+    server.device = effective_device
+    server.model_cache = ModelCache()
+    server.max_sessions = args.max_sessions
+    server.sample_interval = args.sample_interval
     server.classes = behavior_catalog()
     server.labels = {c["name"]: c["label"] for c in server.classes}
     server.current = None
@@ -207,7 +403,15 @@ def main():
     server.scan = None
     server.dataset_lock = threading.Lock()
     server.output = ROOT / "outputs" / "sessions"
-    print(f"Mở giao diện tại http://127.0.0.1:{server.server_port}", flush=True)
+    cleanup_sessions(server.output, keep=server.max_sessions)
+    print(f"Mở giao diện tại http://127.0.0.1:{server.server_port} (thiết bị: {effective_device})", flush=True)
+    if server.weights.is_file():
+        print(f"Trọng số hành vi: {display_weights(server.weights)}", flush=True)
+    else:
+        print(f"Chưa tìm thấy trọng số tại {display_weights(server.weights)}", flush=True)
+    if server.defaults["person_tracker"]:
+        note = "" if server.pose_weights.is_file() else " (tự tải lần đầu ~6 MB)"
+        print(f"Tầng 1 (YOLO-Pose): {display_weights(server.pose_weights)}{note}", flush=True)
     with tempfile.TemporaryDirectory() as server.temp, server:
         try:
             server.serve_forever()

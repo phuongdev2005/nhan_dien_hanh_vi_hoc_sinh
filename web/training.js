@@ -39,7 +39,7 @@ el("trialForm").onsubmit = async (event) => {
   try {
     await api("/api/training/trial", post({
       "X-Source-Type": "file", "X-File-Name": encodeURIComponent(video.name),
-      "X-Model-Bytes": String(model.size)
+      "X-Model-Bytes": String(model.size), ...inferenceHeaders()
     }, new Blob([model, video])));
     tab = "observe";
     message("trialStatus", "");

@@ -14,6 +14,7 @@ scripts/split_dataset.py        # chia train/val/test cho dữ liệu tự gán 
 src/train.py                    # huấn luyện
 src/training.py                 # quét, cách ly và xuất dataset YOLO
 src/quality.py                  # cảnh báo chất lượng ảnh và khung
+src/two_stage.py                # cơ chế 2 tầng (YOLO-Pose + khớp xương + best.pt)
 src/predict.py                  # chạy trên video/webcam/RTSP + log CSV
 ```
 

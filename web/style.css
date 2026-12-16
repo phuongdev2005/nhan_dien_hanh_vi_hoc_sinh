@@ -26,6 +26,7 @@ a {
 button,
 select,
 input[type="url"],
+input[type="number"],
 input[type="file"] {
   background: white;
   border: 1px solid #bccbc4;
@@ -240,6 +241,9 @@ dialog {
   border: 2px solid #83f3d8;
   border-radius: 3px;
 }
+.box.distracted {
+  border-color: #ff6b57;
+}
 .box span {
   position: absolute;
   top: 0;
@@ -252,6 +256,9 @@ dialog {
     sans-serif;
   padding: 2px 4px;
   white-space: nowrap;
+}
+.box.distracted span {
+  background: #b83220ee;
 }
 .transport {
   padding: 16px 20px;
@@ -340,15 +347,30 @@ dialog {
 }
 .breakdown {
   border-top: 1px solid var(--line);
-  padding-top: 17px;
+  padding-top: 14px;
+}
+.bargroup {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 14px 0 8px;
+}
+.bargroup:first-child {
+  margin-top: 0;
 }
 .barrow {
-  margin: 0 0 18px;
+  margin: 0 0 11px;
+}
+.barrow.zero {
+  opacity: 0.55;
 }
 .barrow div:first-child {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 7px;
+  margin-bottom: 5px;
+  font-size: 14px;
 }
 .track {
   height: 6px;
@@ -360,6 +382,9 @@ dialog {
   display: block;
   background: #438776;
   height: 100%;
+}
+.barrow.distracted .track i {
+  background: #c95d46;
 }
 .muted,
 .axis,
@@ -502,6 +527,9 @@ dialog .muted {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 3px 24px;
+  }
+  .summary .bargroup {
+    grid-column: 1 / -1;
   }
   .summary .total {
     margin: 6px 0 12px;

@@ -26,6 +26,9 @@ const element = (tag, text, cls) => {
 };
 let session = null,
   ready = false,
+  weightsName = "",
+  personWeightsName = "",
+  defaultsApplied = false,
   online = false,
   tab = location.hash === "#huan-luyen" ? "trainTab" : "observe",
   points = [],
@@ -109,7 +112,8 @@ function renderFrame() {
   }
   el("boxes").replaceChildren();
   for (const [id, key, x, y, right, bottom] of frame?.boxes || []) {
-    const box = element("div", undefined, "box");
+    const isDistracted = behaviorClasses.find((c) => c.name === key)?.group === "distracted";
+    const box = element("div", undefined, isDistracted ? "box distracted" : "box");
     Object.assign(box.style, {
       left: x * 100 + "%",
       top: y * 100 + "%",
@@ -125,13 +129,11 @@ function renderFrame() {
     );
     el("boxes").append(box);
   }
-  const counts = Object.entries(frame?.counts || {}).sort(
-    (a, b) => b[1] - a[1],
-  );
-  const total = counts.reduce((s, [, n]) => s + n, 0);
+  const frameCounts = frame?.counts || {};
+  const total = Object.values(frameCounts).reduce((s, n) => s + n, 0);
   el("count").textContent = frame ? total : "—";
   const groupTotals = {focused: 0, distracted: 0};
-  for (const c of behaviorClasses) groupTotals[c.group] += frame?.counts[c.name] || 0;
+  for (const c of behaviorClasses) groupTotals[c.group] += frameCounts[c.name] || 0;
   const grouped = groupTotals.focused + groupTotals.distracted;
   let summary = "";
   if (frame && session?.has_focus_groups) {
@@ -140,16 +142,42 @@ function renderFrame() {
   }
   message("groupSummary", summary);
   el("bars").replaceChildren();
-  for (const [key, n] of counts) {
-    const row = element("div", undefined, "barrow"),
+  const activeKeys = new Set(
+    session?.states?.length
+      ? session.states
+      : behaviorClasses.map((c) => c.name),
+  );
+  for (const key of Object.keys(frameCounts)) activeKeys.add(key);
+  const groupOf = (key) => behaviorClasses.find((c) => c.name === key)?.group;
+  const appendBar = (key, group) => {
+    const n = frameCounts[key] || 0;
+    const cls = ["barrow", n ? "" : "zero", group === "distracted" ? "distracted" : ""]
+      .filter(Boolean)
+      .join(" ");
+    const row = element("div", undefined, cls),
       line = element("div");
     line.append(element("span", titleOf(key)), element("b", String(n)));
     const track = element("div", undefined, "track"),
       fill = element("i");
-    fill.style.width = (n * 100) / total + "%";
+    fill.style.width = total ? (n * 100) / total + "%" : "0%";
     track.append(fill);
     row.append(line, track);
     el("bars").append(row);
+  };
+  const keys = Array.from(activeKeys);
+  const hasBothGroups =
+    keys.some((k) => groupOf(k) === "focused") &&
+    keys.some((k) => groupOf(k) === "distracted");
+  if (hasBothGroups) {
+    for (const [group, heading] of Object.entries(groupTitle)) {
+      const members = keys.filter((k) => groupOf(k) === group);
+      if (!members.length) continue;
+      el("bars").append(element("div", heading, "bargroup"));
+      for (const key of members) appendBar(key, group);
+    }
+    for (const key of keys.filter((k) => !groupOf(k))) appendBar(key);
+  } else {
+    for (const key of keys) appendBar(key, groupOf(key));
   }
   el("summaryNote").textContent = !frame
     ? "Đang chờ khung hình."
@@ -335,6 +363,27 @@ async function sync() {
     message("notice", "");
   online = true;
   ready = data.ready;
+  weightsName = data.weights || "";
+  personWeightsName = data.stage1_weights || "";
+  el("inferPersonTracker").disabled = !personWeightsName;
+  if (data.defaults && !defaultsApplied) {
+    defaultsApplied = true;
+    el("inferConf").value = String(data.defaults.conf);
+    el("inferDistractedConf").value = String(data.defaults.distracted_conf ?? 0.2);
+    const size = String(data.defaults.imgsz ?? 0);
+    if (![...el("inferImgsz").options].some((o) => o.value === size)) {
+      el("inferImgsz").add(new Option(size, size));
+    }
+    el("inferImgsz").value = size;
+    el("inferTracker").value = data.defaults.tracker || "bytetrack.yaml";
+    const tfps = String(data.defaults.target_fps ?? 8);
+    if (![...el("inferTargetFps").options].some((o) => o.value === tfps)) {
+      el("inferTargetFps").add(new Option(tfps + " FPS", tfps));
+    }
+    el("inferTargetFps").value = tfps;
+    el("inferPersonTracker").checked = !!data.defaults.person_tracker && !!personWeightsName;
+    el("inferAgnostic").checked = data.defaults.agnostic_nms !== false;
+  }
   updateBehaviorClasses(data.classes);
   const next = data.session,
     changed = session?.id !== next?.id;
@@ -390,9 +439,32 @@ function updateSource() {
   el("urlRow").hidden = kind !== "rtsp";
   el("previewCam").hidden = kind === "file";
   el("cameraImage").hidden = true;
+  const infoParts = [];
+  if (ready && weightsName) infoParts.push("Hành vi: " + weightsName);
+  if (personWeightsName) infoParts.push("Tầng 1: " + personWeightsName);
+  message("weightInfo", infoParts.join(" · "));
   el("weightNote").hidden = ready;
   el("start").disabled = !online || !ready;
   message("sourceError", "");
+}
+function inferenceHeaders() {
+  const conf = Number(el("inferConf").value);
+  const distractedConf = Number(el("inferDistractedConf").value);
+  if (!Number.isFinite(conf) || conf < 0.05 || conf > 0.95) {
+    throw new Error("Ngưỡng tập trung phải từ 0,05 đến 0,95.");
+  }
+  if (!Number.isFinite(distractedConf) || distractedConf < 0.05 || distractedConf > 0.95) {
+    throw new Error("Ngưỡng mất tập trung phải từ 0,05 đến 0,95.");
+  }
+  return {
+    "X-Conf": String(conf),
+    "X-Distracted-Conf": String(distractedConf),
+    "X-Imgsz": el("inferImgsz").value,
+    "X-Tracker": el("inferTracker").value,
+    "X-Target-Fps": el("inferTargetFps").value,
+    "X-Person-Tracker": el("inferPersonTracker").checked && !el("inferPersonTracker").disabled ? "1" : "0",
+    "X-Agnostic-Nms": el("inferAgnostic").checked ? "1" : "0",
+  };
 }
 el("source").onclick = () => {
   updateSource();
@@ -450,7 +522,7 @@ el("start").onclick = async () => {
   b.textContent = "Đang mở…";
   message("sourceError", "");
   try {
-    const h = headers();
+    const h = { ...headers(), ...inferenceHeaders() };
     await api(
       "/api/start",
       post(h, h["X-Source-Type"] === "file" ? el("file").files[0] : undefined),
