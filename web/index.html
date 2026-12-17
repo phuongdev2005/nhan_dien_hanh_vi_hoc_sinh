@@ -30,11 +30,11 @@
         </div>
         <div class="actions">
           <button id="stop" hidden>Dừng phân tích</button
-          ><button id="source" class="primary">Chọn nguồn video</button>
+          ><button id="source" class="primary">Chọn ảnh / video</button>
         </div>
       </div>
       <p id="notice" role="status" hidden></p>
-      <p id="emptySource" class="muted">Chọn tệp video, webcam hoặc camera IP để bắt đầu quan sát.</p>
+      <p id="emptySource" class="muted">Chọn một bức ảnh, tệp video, webcam hoặc camera IP để bắt đầu quan sát.</p>
       <div class="workspace" id="workspace" hidden>
         <section class="player card" aria-label="Hình ảnh lớp học">
           <div class="cardhead">
@@ -50,7 +50,7 @@
               <div id="boxes" aria-hidden="true"></div>
             </div>
           </div>
-          <div class="transport">
+          <div class="transport" id="transport">
             <button id="play" class="play" aria-label="Phát lại">▶</button
             ><span id="clock">00:00</span
             ><input
@@ -173,19 +173,19 @@
           </form>
         </section>
         <section class="card training-card">
-          <h2>Chạy thử trên video</h2>
-          <p class="muted">Nạp best.pt từ người huấn luyện và video đối chiếu. Khi hoàn tất, mở Xem lại tiết học để kiểm tra khung bao và nhãn tại các mốc đã bàn giao.</p>
+          <h2>Chạy thử trên ảnh / video</h2>
+          <p class="muted">Nạp best.pt từ người huấn luyện và ảnh hoặc video đối chiếu. Khi hoàn tất, kiểm tra khung bao và nhãn ngay trên giao diện.</p>
           <form id="trialForm">
             <label class="field">Trọng số best.pt<input id="trialWeights" type="file" accept=".pt" required></label>
-            <label class="field">Video kiểm thử<input id="trialVideo" type="file" accept="video/*,.avi,.mkv,.mov" required></label>
-            <button id="trialStart" class="primary">Chạy thử video</button>
+            <label class="field">Ảnh hoặc video kiểm thử<input id="trialVideo" type="file" accept="image/*,video/*,.avi,.mkv,.mov,.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff" required></label>
+            <button id="trialStart" class="primary">Chạy thử</button>
             <p id="trialStatus" role="status"></p>
           </form>
         </section>
       </div>
       <section class="card training-card training-results" aria-labelledby="resultsTitle">
         <h2 id="resultsTitle">Kết quả huấn luyện</h2>
-        <p class="muted">Chọn báo cáo của cùng một lần train. Bạn có thể xem từng tệp riêng.</p>
+        <p class="muted">Tự động hiển thị kết quả của mô hình đang dùng nếu có sẵn, hoặc chọn tệp CSV khác để đối chiếu.</p>
         <div class="results-grid">
           <div>
             <h3>Kết quả trên tập test</h3>
@@ -204,21 +204,31 @@
             <div id="epochReportView"></div>
           </div>
         </div>
+        <div id="trainingPlots" class="results-plots" hidden></div>
       </section>
     </main>
     <dialog id="dialog">
       <form method="dialog" class="dialogtop">
-        <h2>Chọn nguồn video</h2>
+        <h2>Chọn nguồn phân tích</h2>
         <button aria-label="Đóng" class="close">×</button>
       </form>
       <label class="field"
         >Nguồn<select id="kind">
+          <option value="image">Một bức ảnh</option>
           <option value="file">Tệp video</option>
           <option value="webcam">Webcam trên máy</option>
           <option value="rtsp">Camera IP (RTSP)</option>
         </select></label
       >
-      <div id="fileRow">
+      <div id="imageRow">
+        <label class="field"
+          >Ảnh lớp học<input
+            type="file"
+            id="imageFile"
+            accept="image/*,.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff" /></label
+        ><img id="previewImage" hidden alt="Xem trước ảnh lớp học" />
+      </div>
+      <div id="fileRow" hidden>
         <label class="field"
           >Video lớp học<input
             type="file"
@@ -270,7 +280,7 @@
             </select></label
           >
         </div>
-        <label class="field"
+        <label class="field" id="targetFpsRow"
           >Tốc độ phân tích video (đồng bộ theo thời gian thực)<select id="inferTargetFps">
             <option value="6">6 FPS (Nhanh)</option>
             <option value="8" selected>8 FPS (Cân bằng · khuyến nghị)</option>

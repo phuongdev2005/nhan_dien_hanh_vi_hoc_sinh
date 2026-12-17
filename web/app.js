@@ -13,6 +13,7 @@ function updateBehaviorClasses(classes) {
     line.append(classes.filter(c => c.group === key).map(c => c.label + " (" + c.id + ")").join(", "));
     el("behaviorGroups").append(line);
   }
+  if (typeof renderDefaultTrainingResults === "function") renderDefaultTrainingResults();
 }
 const format = (t) =>
   [Math.floor(t / 60), Math.floor(t % 60)]
@@ -39,6 +40,7 @@ let frame = null,
   playing = null,
   pending = false;
 let fileURL = "",
+  imageURL = "",
   cameraURL = "";
 const busy = () => session && ["starting", "running"].includes(session.phase);
 const complete = () => session && ["done", "stopped"].includes(session.phase);
@@ -91,7 +93,8 @@ function controls() {
     else el(id).removeAttribute("aria-current");
   }
   el("report").hidden = tab !== "review";
-  el("seek").disabled = !points.length || !!busy();
+  el("transport").hidden = !!session?.is_image;
+  el("seek").disabled = points.length <= 1 || !!busy();
   el("play").disabled = !points.length || !!busy() || points.length === 1;
   el("seek").max = points.at(-1)?.[1] || session?.total || 0;
   const end = busy() ? session.total : points.at(-1)?.[1];
@@ -416,7 +419,9 @@ async function sync() {
         ? "Đã dừng ở " +
             format(session.time) +
             ". Có thể xem lại đoạn đã phân tích."
-        : "Đã phân tích xong. Chọn “Xem lại tiết học” để mở báo cáo.",
+        : session.is_image
+          ? "Đã nhận diện xong bức ảnh. Có thể phóng to, bật/tắt khung hoặc mở “Xem lại tiết học” để tải CSV."
+          : "Đã phân tích xong. Chọn “Xem lại tiết học” để mở báo cáo.",
     );
   } else if (busy() && session.frame !== null && sampleId !== session.frame)
     await selectFrame(session.frame);
@@ -435,9 +440,11 @@ async function poll() {
 const dialog = el("dialog");
 function updateSource() {
   const kind = el("kind").value;
+  el("imageRow").hidden = kind !== "image";
   el("fileRow").hidden = kind !== "file";
   el("urlRow").hidden = kind !== "rtsp";
-  el("previewCam").hidden = kind === "file";
+  el("previewCam").hidden = kind === "file" || kind === "image";
+  el("targetFpsRow").hidden = kind === "image";
   el("cameraImage").hidden = true;
   const infoParts = [];
   if (ready && weightsName) infoParts.push("Hành vi: " + weightsName);
@@ -471,6 +478,14 @@ el("source").onclick = () => {
   dialog.showModal();
 };
 el("kind").onchange = updateSource;
+el("imageFile").onchange = () => {
+  URL.revokeObjectURL(imageURL);
+  const f = el("imageFile").files[0];
+  imageURL = f ? URL.createObjectURL(f) : "";
+  el("previewImage").hidden = !f;
+  if (f) el("previewImage").src = imageURL;
+  else el("previewImage").removeAttribute("src");
+};
 el("file").onchange = () => {
   URL.revokeObjectURL(fileURL);
   const f = el("file").files[0];
@@ -488,7 +503,13 @@ dialog.onclose = () => el("previewVideo").pause();
 function headers() {
   const kind = el("kind").value,
     h = { "X-Source-Type": kind };
-  if (kind === "file") {
+  if (kind === "image") {
+    const f = el("imageFile").files[0];
+    if (!f) throw new Error("Hãy chọn một tệp ảnh.");
+    if (!f.size || f.size > 50 * 1024 ** 2)
+      throw new Error("Chọn tệp ảnh từ 1 byte đến 50 MB.");
+    h["X-File-Name"] = encodeURIComponent(f.name);
+  } else if (kind === "file") {
     const f = el("file").files[0];
     if (!f) throw new Error("Hãy chọn một tệp video.");
     h["X-File-Name"] = encodeURIComponent(f.name);
@@ -523,10 +544,13 @@ el("start").onclick = async () => {
   message("sourceError", "");
   try {
     const h = { ...headers(), ...inferenceHeaders() };
-    await api(
-      "/api/start",
-      post(h, h["X-Source-Type"] === "file" ? el("file").files[0] : undefined),
-    );
+    const body =
+      h["X-Source-Type"] === "image"
+        ? el("imageFile").files[0]
+        : h["X-Source-Type"] === "file"
+          ? el("file").files[0]
+          : undefined;
+    await api("/api/start", post(h, body));
     message("notice", "");
     dialog.close();
     await sync();

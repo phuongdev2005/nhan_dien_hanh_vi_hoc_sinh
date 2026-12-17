@@ -13,21 +13,32 @@ import yaml
 
 from observation import ModelCache, Observation, VALID_TRACKERS, cleanup_sessions, jpeg, open_capture
 from behavior_config import ROOT, behavior_catalog
+from predict import IMAGE_EXTS
 from training import DatasetScan
 from two_stage import auto_device, resolve_person_weights, resolve_pose_weights
 
 STATIC = ROOT / "web"
 LIMIT = 2 * 1024**3
+IMAGE_LIMIT = 50 * 1024**2
+
+
+TRAINING_PLOTS = (
+    ("results.png", "Biểu đồ quá trình huấn luyện"),
+    ("confusion_matrix_normalized.png", "Ma trận nhầm lẫn chuẩn hóa"),
+)
 
 
 def resolve_default_weights(root: Path = ROOT) -> Path:
-    """Ưu tiên runs/behavior/weights/best.pt, nếu chưa có thì lấy best.pt mới nhất trong runs/."""
+    """Ưu tiên runs/behavior/weights/best.pt, rồi best.pt mới nhất trong runs/, cuối cùng là best.pt ở gốc."""
     preferred = root / "runs/behavior/weights/best.pt"
     if preferred.is_file():
         return preferred
     candidates = [p for p in root.glob("runs/*/weights/best.pt") if p.is_file()]
     if candidates:
         return max(candidates, key=lambda p: p.stat().st_mtime)
+    root_best = root / "best.pt"
+    if root_best.is_file():
+        return root_best
     return preferred
 
 
@@ -36,6 +47,55 @@ def display_weights(path: Path, root: Path = ROOT) -> str:
         return path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         return path.name
+
+
+def training_artifact_dirs(weights: Path, root: Path = ROOT) -> list[Path]:
+    """Các thư mục ưu tiên chứa báo cáo huấn luyện tương ứng với trọng số đang dùng."""
+    dirs = []
+    if weights.parent.name == "weights":
+        dirs.append(weights.parent.parent)
+    dirs.append(weights.parent)
+    dirs.append(root / "runs/behavior")
+    dirs.append(root)
+    unique = []
+    for folder in dirs:
+        resolved = folder.resolve()
+        if resolved.is_dir() and resolved not in unique:
+            unique.append(resolved)
+    return unique
+
+
+def find_training_file(weights: Path, relative_candidates: tuple[str, ...], root: Path = ROOT) -> Path | None:
+    for folder in training_artifact_dirs(weights, root):
+        for rel in relative_candidates:
+            candidate = folder / rel
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def training_results_payload(weights: Path, root: Path = ROOT) -> dict:
+    """Đọc sẵn results.csv, per_class.csv và danh sách biểu đồ huấn luyện hiện có cho giao diện demo."""
+    results_file = find_training_file(weights, ("results.csv",), root)
+    per_class_file = find_training_file(weights, ("test/per_class.csv", "per_class.csv"), root)
+    plots = []
+    for filename, label in TRAINING_PLOTS:
+        plot_file = find_training_file(weights, (filename,), root)
+        if plot_file is not None:
+            plots.append({
+                "name": filename,
+                "label": label,
+                "path": display_weights(plot_file, root),
+                "url": f"/api/training/artifact/{filename}",
+            })
+    return {
+        "weights": display_weights(weights, root) if weights.is_file() else "",
+        "results_csv": results_file.read_text(encoding="utf-8-sig") if results_file else None,
+        "results_csv_path": display_weights(results_file, root) if results_file else "",
+        "per_class_csv": per_class_file.read_text(encoding="utf-8-sig") if per_class_file else None,
+        "per_class_csv_path": display_weights(per_class_file, root) if per_class_file else "",
+        "plots": plots,
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -73,6 +133,19 @@ class Handler(BaseHTTPRequestHandler):
             if not file.is_file():
                 return self.send({"error": "Không tìm thấy tệp."}, status=404)
             return self.send(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "text/plain")
+        if path == "/api/training/results":
+            try:
+                return self.send(training_results_payload(self.server.weights))
+            except (OSError, UnicodeDecodeError) as exc:
+                return self.send({"error": f"Không thể đọc báo cáo huấn luyện. {exc}"}, status=500)
+        if path.startswith("/api/training/artifact/"):
+            name = path.removeprefix("/api/training/artifact/")
+            allowed_plots = {filename for filename, _ in TRAINING_PLOTS}
+            if name in allowed_plots:
+                plot_file = find_training_file(self.server.weights, (name,))
+                if plot_file is not None:
+                    return self.send(plot_file.read_bytes(), "image/png")
+            return self.send({"error": "Không tìm thấy biểu đồ huấn luyện."}, status=404)
         with self.server.lock:
             session = self.server.current
             if path == "/api/status":
@@ -191,8 +264,17 @@ class Handler(BaseHTTPRequestHandler):
             if urlsplit(url).scheme != "rtsp" or not urlsplit(url).hostname:
                 raise ValueError("Nhập địa chỉ camera bắt đầu bằng rtsp://.")
             return url, "Camera IP"
+        if kind == "image":
+            size = self.header_int("Content-Length", 0) if video_size is None else video_size
+            if not 0 < size <= IMAGE_LIMIT:
+                raise ValueError("Chọn tệp ảnh từ 1 byte đến 50 MB.")
+            name = Path(unquote(self.headers.get("X-File-Name", "image.jpg"))).name
+            suffix = Path(name).suffix.lower() or ".jpg"
+            if suffix not in IMAGE_EXTS:
+                raise ValueError("Định dạng ảnh hỗ trợ: JPG, PNG, BMP, WEBP, TIF.")
+            return self.receive_file(size, suffix[:10]), name
         if kind != "file":
-            raise ValueError("Chọn nguồn video hợp lệ.")
+            raise ValueError("Chọn nguồn ảnh hoặc video hợp lệ.")
         size = self.header_int("Content-Length", 0) if video_size is None else video_size
         if not 0 < size <= LIMIT:
             raise ValueError("Chọn tệp video từ 1 byte đến 2 GB.")
@@ -289,8 +371,10 @@ class Handler(BaseHTTPRequestHandler):
             if trial:
                 model_size = self.header_int("X-Model-Bytes", 0)
                 video_size = self.header_int("Content-Length", 0) - model_size
-                if self.headers.get("X-Source-Type") != "file" or not 0 < video_size <= LIMIT:
-                    raise ValueError("Chọn video từ 1 byte đến 2 GB.")
+                src_kind = self.headers.get("X-Source-Type")
+                max_media = IMAGE_LIMIT if src_kind == "image" else LIMIT
+                if src_kind not in {"file", "image"} or not 0 < video_size <= max_media:
+                    raise ValueError("Chọn video (tối đa 2 GB) hoặc ảnh (tối đa 50 MB) hợp lệ.")
                 if not 0 < model_size <= 512 * 1024**2:
                     raise ValueError("Chọn trọng số .pt từ 1 byte đến 512 MB.")
                 weights = Path(self.receive_file(model_size, ".pt"))
@@ -299,7 +383,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Chỉ nạp mô hình trong mục Huấn luyện.")
 
             source, name = self.source(video_size)
-            uploaded = self.headers.get("X-Source-Type") == "file"
+            src_kind = self.headers.get("X-Source-Type")
+            uploaded = src_kind in {"file", "image"}
+            options["is_image"] = src_kind == "image"
             if uploaded:
                 temporary.append(Path(source))
 

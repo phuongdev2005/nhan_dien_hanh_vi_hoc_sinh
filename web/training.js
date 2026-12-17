@@ -31,14 +31,16 @@ el("trialForm").onsubmit = async (event) => {
   if (!model.name.toLowerCase().endsWith(".pt") || !model.size || model.size > 512 * 1024 ** 2) {
     return message("trialStatus", "Chọn trọng số .pt từ 1 byte đến 512 MB.");
   }
-  if (!video.size || video.size > 2 * 1024 ** 3) {
-    return message("trialStatus", "Chọn tệp video từ 1 byte đến 2 GB.");
+  const isImage = video.type.startsWith("image/") || /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(video.name);
+  const maxMedia = isImage ? 50 * 1024 ** 2 : 2 * 1024 ** 3;
+  if (!video.size || video.size > maxMedia) {
+    return message("trialStatus", isImage ? "Chọn tệp ảnh từ 1 byte đến 50 MB." : "Chọn tệp video từ 1 byte đến 2 GB.");
   }
   el("trialStart").disabled = true;
-  message("trialStatus", "Đang nạp trọng số và video…");
+  message("trialStatus", isImage ? "Đang nạp trọng số và ảnh…" : "Đang nạp trọng số và video…");
   try {
     await api("/api/training/trial", post({
-      "X-Source-Type": "file", "X-File-Name": encodeURIComponent(video.name),
+      "X-Source-Type": isImage ? "image" : "file", "X-File-Name": encodeURIComponent(video.name),
       "X-Model-Bytes": String(model.size), ...inferenceHeaders()
     }, new Blob([model, video])));
     tab = "observe";
@@ -160,10 +162,15 @@ function epochMetrics(text) {
   return fig;
 }
 
+const userSelectedReport = new Set();
+const renderedDefaultReport = new Set();
+let defaultTrainingData = null;
+
 function bindReport(inputId, render) {
   const input = el(inputId);
   const view = el(inputId + "View");
   input.onchange = async () => {
+    userSelectedReport.add(inputId);
     const file = input.files[0];
     view.replaceChildren();
     message(inputId + "Status", file ? "Đang đọc báo cáo…" : "");
@@ -180,3 +187,56 @@ function bindReport(inputId, render) {
 }
 bindReport("testReport", testMetrics);
 bindReport("epochReport", epochMetrics);
+
+function renderDefaultTrainingResults() {
+  if (!defaultTrainingData) return;
+  if (defaultTrainingData.results_csv && !userSelectedReport.has("epochReport") && !renderedDefaultReport.has("epochReport")) {
+    try {
+      el("epochReportView").replaceChildren(epochMetrics(defaultTrainingData.results_csv));
+      message("epochReportStatus", defaultTrainingData.results_csv_path ? "Đang hiển thị từ " + defaultTrainingData.results_csv_path + "." : "");
+      renderedDefaultReport.add("epochReport");
+    } catch {
+      // Bỏ qua nếu tệp mặc định chưa hợp lệ.
+    }
+  }
+  if (defaultTrainingData.per_class_csv && behaviorClasses.length && !userSelectedReport.has("testReport") && !renderedDefaultReport.has("testReport")) {
+    try {
+      el("testReportView").replaceChildren(testMetrics(defaultTrainingData.per_class_csv));
+      message("testReportStatus", defaultTrainingData.per_class_csv_path ? "Đang hiển thị từ " + defaultTrainingData.per_class_csv_path + "." : "");
+      renderedDefaultReport.add("testReport");
+    } catch {
+      // Bỏ qua nếu tệp mặc định chưa hợp lệ.
+    }
+  }
+  const plots = defaultTrainingData.plots || [];
+  if (plots.length && !renderedDefaultReport.has("plots")) {
+    const container = el("trainingPlots");
+    container.replaceChildren();
+    for (const plot of plots) {
+      const fig = element("figure");
+      const link = document.createElement("a");
+      link.href = plot.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      const img = document.createElement("img");
+      img.src = plot.url;
+      img.alt = plot.label;
+      img.loading = "lazy";
+      link.append(img);
+      fig.append(link, element("figcaption", plot.label + (plot.path ? " · " + plot.path : "")));
+      container.append(fig);
+    }
+    container.hidden = false;
+    renderedDefaultReport.add("plots");
+  }
+}
+
+async function loadDefaultTrainingResults() {
+  try {
+    defaultTrainingData = await (await api("/api/training/results")).json();
+    renderDefaultTrainingResults();
+  } catch {
+    // Giao diện vẫn hoạt động bình thường nếu chưa có báo cáo sẵn.
+  }
+}
+loadDefaultTrainingResults();
