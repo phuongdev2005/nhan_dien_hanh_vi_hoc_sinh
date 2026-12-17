@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f3f6f4" />
+    <title>Lớp học · Quan sát lớp</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+    <script src="/training.js" defer></script>
+    <script src="/cleaning.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="top">
+        <a class="brand" href="/" aria-label="Lớp học"
+          ><i class="logo" aria-hidden="true">●</i>Lớp học</a
+        >
+        <nav aria-label="Màn hình">
+          <button id="observe" aria-current="page">Quan sát lớp</button
+          ><button id="review" disabled>Xem lại tiết học</button>
+          <button id="trainTab">Huấn luyện</button>
+        </nav>
+      </div>
+    </header>
+    <main id="observation">
+      <div class="heading">
+        <div>
+          <h1 id="title">Quan sát lớp</h1>
+        </div>
+        <div class="actions">
+          <button id="stop" hidden>Dừng phân tích</button
+          ><button id="source" class="primary">Chọn nguồn video</button>
+        </div>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <p id="emptySource" class="muted">Chọn tệp video, webcam hoặc camera IP để bắt đầu quan sát.</p>
+      <div class="workspace" id="workspace" hidden>
+        <section class="player card" aria-label="Hình ảnh lớp học">
+          <div class="cardhead">
+            <strong id="name"></strong
+            ><span class="status" id="state"></span>
+          </div>
+          <div class="stage" id="stage">
+            <div id="picture">
+              <img
+                id="frame"
+                alt="Khung hình quan sát lớp học"
+              />
+              <div id="boxes" aria-hidden="true"></div>
+            </div>
+          </div>
+          <div class="transport">
+            <button id="play" class="play" aria-label="Phát lại">▶</button
+            ><span id="clock">00:00</span
+            ><input
+              type="range"
+              id="seek"
+              min="0"
+              max="0"
+              step="0.25"
+              value="0"
+              aria-label="Chọn thời điểm xem"
+            />
+          </div>
+          <div class="options">
+            <label class="switch"
+              ><input type="checkbox" id="labels" checked /><span></span>Hiện
+              khung và nhãn</label
+            ><button id="expand" class="subtle">Phóng to</button>
+          </div>
+        </section>
+        <aside class="summary card">
+          <div class="eyebrow">Tại thời điểm đang xem</div>
+          <h2>Trong khung hình</h2>
+          <div class="total"><b id="count">—</b> học sinh</div>
+          <p id="groupSummary" class="muted" hidden></p>
+          <div class="breakdown" id="bars"></div>
+          <p class="muted" id="summaryNote">
+            Số lượng theo hành vi quan sát được.
+          </p>
+        </aside>
+      </div>
+      <section id="report" hidden>
+        <div class="card report">
+          <div class="reporthead">
+            <h2>Hành vi theo thời gian</h2>
+            <select id="metric" aria-label="Hành vi trên biểu đồ"></select>
+          </div>
+          <div class="axis">Số học sinh</div>
+          <div id="chart" aria-label="Biểu đồ theo thời gian"></div>
+          <div class="axisline">
+            <span>00:00</span><span>Thời gian trong phiên</span
+            ><span id="chartEnd"></span>
+          </div>
+          <p class="muted">
+            Chọn một mốc trên biểu đồ để xem khung hình tương ứng.
+          </p>
+        </div>
+        <details class="card report">
+          <summary>Chi tiết theo mã theo dõi</summary>
+          <div class="tablewrap" id="students"></div>
+        </details>
+        <div class="downloads">
+          <span>Xuất CSV</span><a id="framesCsv">Theo thời điểm ↓</a
+          ><a id="studentsCsv">Theo mã theo dõi ↓</a>
+        </div>
+      </section>
+    </main>
+    <main id="training" hidden>
+      <div class="heading"><h1>Huấn luyện</h1></div>
+      <section class="card training-card">
+        <div class="reporthead">
+          <div><h2>Làm sạch dữ liệu</h2><p class="muted">Quét ảnh và nhãn trong cả ba tập theo <code>configs/data.yaml</code>. Dữ liệu gốc được giữ nguyên.</p></div>
+          <button id="checkData" class="primary">Quét dữ liệu</button>
+        </div>
+        <div id="behaviorGroups" class="setup muted" aria-label="Nhóm hành vi và ID lớp"></div>
+        <details class="setup"><summary>Chuẩn bị dữ liệu</summary>
+          <p>Chạy lệnh sau từ thư mục dự án để tải và gộp dữ liệu SCB từ Hugging Face.</p>
+          <pre>python scripts/prepare_dataset.py</pre>
+          <p>SCB có 6 hành vi. Để có đủ 8 lớp, thêm dữ liệu Dùng điện thoại (ID 3) và Nhìn bảng (ID 6) bằng ZIP YOLO có <code>data.yaml</code>. Thay tên file bên dưới bằng đường dẫn thực tế.</p>
+          <pre>python scripts/prepare_dataset.py --extra-zip bo_sung.zip</pre>
+          <p>Xem <code>datasets/yolo/merge_report.json</code> rồi bấm Quét dữ liệu. Rà soát các mẫu cúi đầu được gán nhãn Ngủ gật.</p>
+          <p>Ảnh và nhãn tự gán cũng có thể đặt trong <code>datasets/yolo/{images,labels}/{train,val,test}</code> sau khi gộp.</p>
+        </details>
+        <p id="checkStatus" role="status"></p>
+        <div id="datasetResults"></div>
+        <div id="cleanPanel" hidden>
+          <div class="clean-summary" id="cleanSummary"></div>
+          <p class="muted">Ảnh hỏng, thiếu nhãn, nhãn sai định dạng, nhãn thiếu ảnh và bản trùng chính xác được cách ly tự động. Với ảnh trùng, ưu tiên bản hợp lệ đầu tiên theo thứ tự train, val, test. Dòng nhãn lặp chỉ được giữ một lần.</p>
+          <div id="reviewPanel">
+            <div class="reporthead setup">
+              <h3>Duyệt ảnh và nhãn</h3>
+              <select id="issueFilter" aria-label="Lọc theo loại vấn đề"></select>
+            </div>
+            <p class="muted">Các cảnh báo chỉ là gợi ý. Chọn “Cách ly” để loại cả ảnh và nhãn khỏi bản sạch. Tệp nhãn rỗng được giữ cho ảnh nền.</p>
+            <div id="issueList"></div>
+            <div class="actions setup" id="issuePages">
+              <button id="prevIssues">Trang trước</button>
+              <span id="issuePage"></span>
+              <button id="nextIssues">Trang sau</button>
+            </div>
+          </div>
+          <div class="clean-actions">
+            <button id="cleanData" class="primary">Tạo bản sạch</button>
+            <span id="selectionCount"></span>
+            <button id="downloadScan">Tải báo cáo quét</button>
+          </div>
+          <p id="cleanStatus" role="status"></p>
+          <div id="cleanResults" hidden>
+            <h3>Thống kê sau khi làm sạch</h3>
+            <div id="afterTable"></div>
+            <p id="cleanPath" class="muted"></p>
+            <button id="downloadClean" class="setup">Tải báo cáo trước và sau</button>
+          </div>
+        </div>
+      </section>
+      <div class="training-grid">
+        <section class="card training-card">
+          <h2>Lệnh huấn luyện</h2>
+          <p class="muted">Chạy lệnh từ thư mục dự án. Khi hoàn tất, gửi best.pt và per_class.csv theo đường dẫn được in ra, kèm configs/data.yaml, configs/behaviors.yaml và video đối chiếu.</p>
+          <form id="commandForm">
+            <label class="field">Bộ dữ liệu<select id="trainData"><option value="configs/data.yaml">Dữ liệu gốc</option></select></label>
+            <div class="training-fields">
+              <label class="field">Mô hình<select id="trainModel"><option>yolo11s.pt</option><option>yolo11n.pt</option><option>yolo11m.pt</option></select></label>
+              <label class="field">Thiết bị<select id="device"><option value="0">NVIDIA GPU 0</option><option value="mps">Apple Silicon</option><option value="cpu">CPU</option></select></label>
+              <label class="field">Số epoch<input type="number" id="epochs" min="1" step="1" value="100" required></label>
+              <label class="field">Tên lần train<input id="runName" value="behavior" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" maxlength="64" required title="Bắt đầu bằng chữ, số hoặc dấu gạch dưới."></label>
+            </div>
+            <pre id="trainCommand" tabindex="0"></pre>
+            <button id="copyTrain">Sao chép lệnh</button>
+            <span id="copyStatus" role="status" class="muted"></span>
+          </form>
+        </section>
+        <section class="card training-card">
+          <h2>Chạy thử trên video</h2>
+          <p class="muted">Nạp best.pt từ người huấn luyện và video đối chiếu. Khi hoàn tất, mở Xem lại tiết học để kiểm tra khung bao và nhãn tại các mốc đã bàn giao.</p>
+          <form id="trialForm">
+            <label class="field">Trọng số best.pt<input id="trialWeights" type="file" accept=".pt" required></label>
+            <label class="field">Video kiểm thử<input id="trialVideo" type="file" accept="video/*,.avi,.mkv,.mov" required></label>
+            <button id="trialStart" class="primary">Chạy thử video</button>
+            <p id="trialStatus" role="status"></p>
+          </form>
+        </section>
+      </div>
+      <section class="card training-card training-results" aria-labelledby="resultsTitle">
+        <h2 id="resultsTitle">Kết quả huấn luyện</h2>
+        <p class="muted">Chọn báo cáo của cùng một lần train. Bạn có thể xem từng tệp riêng.</p>
+        <div class="results-grid">
+          <div>
+            <h3>Kết quả trên tập test</h3>
+            <label class="field">Báo cáo từng hành vi (per_class.csv)
+              <input id="testReport" disabled type="file" accept=".csv,text/csv">
+            </label>
+            <p id="testReportStatus" role="status"></p>
+            <div id="testReportView" class="tablewrap"></div>
+          </div>
+          <div>
+            <h3>mAP50-95 trên tập validation</h3>
+            <label class="field">Lịch sử theo epoch (results.csv)
+              <input id="epochReport" type="file" accept=".csv,text/csv">
+            </label>
+            <p id="epochReportStatus" role="status"></p>
+            <div id="epochReportView"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <dialog id="dialog">
+      <form method="dialog" class="dialogtop">
+        <h2>Chọn nguồn video</h2>
+        <button aria-label="Đóng" class="close">×</button>
+      </form>
+      <label class="field"
+        >Nguồn<select id="kind">
+          <option value="file">Tệp video</option>
+          <option value="webcam">Webcam trên máy</option>
+          <option value="rtsp">Camera IP (RTSP)</option>
+        </select></label
+      >
+      <div id="fileRow">
+        <label class="field"
+          >Video lớp học<input
+            type="file"
+            id="file"
+            accept="video/*,.mkv,.avi,.mov" /></label
+        ><video id="previewVideo" hidden controls playsinline></video>
+      </div>
+      <label id="urlRow" class="field" hidden
+        >Địa chỉ camera<input id="url" type="url" placeholder="rtsp://…"
+      /></label>
+      <button id="previewCam" hidden>Xem thử camera</button
+      ><img id="cameraImage" hidden alt="Hình xem thử từ camera" />
+      <details class="setup" id="inferSettings">
+        <summary>Tùy chỉnh nhận diện</summary>
+        <div class="training-fields setup">
+          <label class="field"
+            >Ngưỡng tập trung<input
+              id="inferConf"
+              type="number"
+              min="0.05"
+              max="0.95"
+              step="0.05"
+              value="0.30"
+          /></label>
+          <label class="field"
+            >Ngưỡng mất tập trung<input
+              id="inferDistractedConf"
+              type="number"
+              min="0.05"
+              max="0.95"
+              step="0.05"
+              value="0.20"
+          /></label>
+        </div>
+        <div class="training-fields">
+          <label class="field"
+            >Kích thước ảnh (imgsz)<select id="inferImgsz">
+              <option value="0">Tự động theo mô hình</option>
+              <option value="640">640</option>
+              <option value="800">800</option>
+              <option value="960">960</option>
+              <option value="1280">1280</option>
+            </select></label
+          >
+          <label class="field"
+            >Bộ theo dõi (tracker)<select id="inferTracker">
+              <option value="bytetrack.yaml">ByteTrack</option>
+              <option value="botsort.yaml">BoT-SORT</option>
+            </select></label
+          >
+        </div>
+        <label class="field"
+          >Tốc độ phân tích video (đồng bộ theo thời gian thực)<select id="inferTargetFps">
+            <option value="6">6 FPS (Nhanh)</option>
+            <option value="8" selected>8 FPS (Cân bằng · khuyến nghị)</option>
+            <option value="12">12 FPS (Mượt hơn)</option>
+            <option value="0">Đủ mọi frame (Chậm)</option>
+          </select></label
+        >
+        <label class="issue-choice"
+          ><input id="inferPersonTracker" type="checkbox" checked />Nhận diện 2
+          tầng (YOLO-Pose bắt đủ học sinh + khớp xương)</label
+        >
+        <label class="issue-choice"
+          ><input id="inferAgnostic" type="checkbox" checked />Gộp khung trùng
+          nhau trên cùng học sinh (agnostic NMS)</label
+        >
+      </details>
+      <p id="weightInfo" class="muted" hidden></p>
+      <p id="weightNote" class="muted" hidden>
+        Cần cấu hình tệp trọng số best.pt để phân tích nguồn thật.
+      </p>
+      <p id="sourceError" role="alert" hidden></p>
+      <div class="dialogfoot">
+        <button id="start" class="primary">Bắt đầu phân tích</button>
+      </div>
+    </dialog>
+  </body>
+</html>

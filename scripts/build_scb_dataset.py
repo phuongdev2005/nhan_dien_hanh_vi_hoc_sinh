@@ -21,38 +21,19 @@ import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "datasets/raw/scb_hf/extracted"
 OUT = ROOT / "datasets/yolo"
 REPORT = ROOT / "outputs"
 
-# Lớp đích (khớp configs/data.yaml)
-TARGET = {
-    0: "raising_hand",
-    1: "writing",
-    2: "reading",
-    3: "using_phone",
-    4: "sleeping",
-    5: "talking",
-    6: "looking_front",
-    7: "turning_head",
-}
-
-# Ánh xạ theo tên thư mục con của từng bộ: {class_id_gốc: class_id_đích}
-# None = bỏ qua lớp đó.
+# Ánh xạ ID nguồn sang tên lớp trước khi tra ID YOLO của dự án.
 SUBSET_MAP = {
-    "SCB5-Handrise-Read-write-2024-9-17": {
-        0: 0,     # hand-raising -> raising_hand
-        1: 2,     # read -> reading
-        2: 1,     # write -> writing
-    },
-    "SCB5-Turn-Bow-Head-2024-9-17": {
-        0: 4,     # BowHead -> sleeping (cúi đầu, gần với ngủ gật; cần kiểm tra lại bằng mắt)
-        1: 7,     # TurnHead -> turning_head (quay đầu)
-    },
-    "SCB5-Discuss-2024-9-17": {
-        0: 5,     # discuss -> talking
-    },
+    "SCB5-Handrise-Read-write-2024-9-17": {0: "raising_hand", 1: "reading", 2: "writing"},
+    # BowHead là nhãn cúi đầu, cần rà soát các mẫu gán sang ngủ gật.
+    "SCB5-Turn-Bow-Head-2024-9-17": {0: "sleeping", 1: "turning_head"},
+    "SCB5-Discuss-2024-9-17": {0: "talking"},
 }
 
 
@@ -94,9 +75,15 @@ def read_labels(label_path: Path, mapping: dict) -> list[str]:
 
 
 def main():
+    names = yaml.safe_load((ROOT / "configs/data.yaml").read_text(encoding="utf-8"))["names"]
+    groups_cfg = yaml.safe_load((ROOT / "configs/behaviors.yaml").read_text(encoding="utf-8"))
+    by_name = {name: idx for idx, name in names.items()}
+    focused = [by_name[name] for name in groups_cfg["focused"]]
+    distracted = [by_name[name] for name in groups_cfg["distracted"]]
     # 1) Thu thập mọi ảnh, nhóm theo hash nội dung
     groups = defaultdict(lambda: {"src": None, "lines": set(), "subsets": set()})
-    for subset, mapping in SUBSET_MAP.items():
+    for subset, source_names in SUBSET_MAP.items():
+        mapping = {idx: by_name[name] for idx, name in source_names.items()}
         # Thư mục bộ con có thể nằm trong bộ lớn hơn (vd SCB_BowTurnHead_20250509/...)
         base = next(p for p in SRC.rglob(subset) if p.is_dir())
         for img in sorted(base.rglob("images/*/*.jpg")):
@@ -146,17 +133,17 @@ def main():
 
         # 5) Phân loại tình huống của ảnh: hành vi chiếm đa số
         dominant = max(counts, key=counts.get)
-        n_focus = sum(counts[i] for i in (0, 1, 2, 6))
-        n_distract = sum(counts[i] for i in (3, 4, 5, 7))
+        n_focus = sum(counts[i] for i in focused)
+        n_distract = sum(counts[i] for i in distracted)
         rows.append({
             "image": name,
             "split": split,
             "sources": "+".join(sorted(SHORT[s] for s in g["subsets"])),
             "num_boxes": len(ids),
-            "dominant_behavior": TARGET[dominant],
+            "dominant_behavior": names[dominant],
             "focus_boxes": n_focus,
             "distract_boxes": n_distract,
-            **{TARGET[i]: counts.get(i, 0) for i in TARGET},
+            **{names[i]: counts.get(i, 0) for i in names},
         })
 
     # 6) Báo cáo
@@ -168,7 +155,7 @@ def main():
 
     stats = {
         "images_per_split": dict(split_counts),
-        "boxes_per_class": {TARGET[i]: class_counts.get(i, 0) for i in TARGET},
+        "boxes_per_class": {names[i]: class_counts.get(i, 0) for i in names},
         "dominant_situation_per_image": dict(Counter(r["dominant_behavior"] for r in rows)),
         "images_with_both_focus_and_distract": sum(
             1 for r in rows if r["focus_boxes"] and r["distract_boxes"]

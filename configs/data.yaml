@@ -1,5 +1,4 @@
-# Cấu hình dataset YOLO. Sửa danh sách lớp cho khớp với dữ liệu bạn gán nhãn.
-# "path" là tương đối so với thư mục gốc dự án; scripts/train.py sẽ tự đổi sang đường dẫn tuyệt đối.
+# src/train.py đổi path từ thư mục gốc dự án sang đường dẫn tuyệt đối.
 path: datasets/yolo
 train: images/train
 val: images/val
@@ -9,8 +8,8 @@ names:
   0: raising_hand   # giơ tay phát biểu
   1: writing        # viết bài
   2: reading        # đọc sách
-  3: using_phone    # dùng điện thoại (CHƯA có dữ liệu từ SCB)
+  3: using_phone    # dùng điện thoại (cần bổ sung ngoài SCB)
   4: sleeping       # gục/cúi đầu, ngủ (SCB: BowHead)
   5: talking        # thảo luận / nói chuyện (SCB: discuss)
-  6: looking_front  # nhìn lên bảng / tập trung (CHƯA có dữ liệu từ SCB)
+  6: looking_front  # nhìn bảng (cần bổ sung ngoài SCB)
   7: turning_head   # quay đầu, mất tập trung (SCB: TurnHead)

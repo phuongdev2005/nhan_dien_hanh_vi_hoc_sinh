@@ -1,0 +1,8 @@
+path: datasets/classroom3
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: raising_hand
+  1: writing
+  2: reading
