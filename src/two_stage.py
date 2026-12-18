@@ -31,6 +31,22 @@ def auto_device(preferred: str | None = None) -> str:
     return "cpu"
 
 
+def resolve_stage1_imgsz(
+    effective_imgsz: int,
+    user_imgsz: int | None,
+    device: str,
+    is_image: bool = False,
+) -> int:
+    """Chọn kích thước ảnh tầng 1 đủ lớn để bắt học sinh ngồi cuối lớp."""
+    if user_imgsz:
+        return effective_imgsz
+    if is_image:
+        return max(effective_imgsz, 1280)
+    if device != "cpu":
+        return max(effective_imgsz, 960)
+    return max(effective_imgsz, 800)
+
+
 def compute_stride(source_fps: float, target_fps: float) -> int:
     """Tính bước nhảy khung hình để đạt tốc độ phân tích target_fps (0 = xử lý mọi frame)."""
     if target_fps <= 0 or source_fps <= 0:
@@ -123,6 +139,66 @@ def filter_behavior_boxes(
         if conf >= thresh:
             kept.append(item)
     return kept
+
+
+def _head_center(kpts) -> tuple[float, float] | None:
+    if not kpts:
+        return None
+    pts = [(x, y) for x, y, c in kpts[:5] if c >= 0.25 and (x > 0.0 or y > 0.0)]
+    if not pts:
+        return None
+    return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+
+
+def dedupe_persons(
+    persons: list[tuple[int | None, float, float, float, float, float]],
+    keypoints_list: list[list[tuple[float, float, float]] | None] | None = None,
+    iou_thresh: float = 0.65,
+    contain_thresh: float = 0.80,
+) -> tuple[
+    list[tuple[int | None, float, float, float, float, float]],
+    list[list[tuple[float, float, float]] | None] | None,
+]:
+    """Loại khung person trùng lặp (vd khung nửa thân lồng trong khung cả thân của cùng một học sinh)."""
+    if len(persons) <= 1:
+        return persons, keypoints_list
+    order = sorted(range(len(persons)), key=lambda i: persons[i][1], reverse=True)
+    kept_idxs: list[int] = []
+    heads = [
+        _head_center(keypoints_list[i]) if keypoints_list and i < len(keypoints_list) else None
+        for i in range(len(persons))
+    ]
+    for idx in order:
+        cbox = persons[idx][2:6]
+        carea = _box_area(cbox)
+        if carea <= 0.0:
+            continue
+        duplicate = False
+        for k in kept_idxs:
+            kbox = persons[k][2:6]
+            if box_iou(cbox, kbox) >= iou_thresh:
+                duplicate = True
+                break
+            inter = _intersection(cbox, kbox)
+            min_area = min(carea, _box_area(kbox))
+            if min_area > 0.0 and (inter / min_area) >= contain_thresh:
+                max_w = max(cbox[2] - cbox[0], kbox[2] - kbox[0], 1e-4)
+                max_h = max(cbox[3] - cbox[1], kbox[3] - kbox[1], 1e-4)
+                same_top = abs(cbox[1] - kbox[1]) <= 0.10 * max_h
+                same_head = (
+                    heads[idx] is not None
+                    and heads[k] is not None
+                    and math.hypot(heads[idx][0] - heads[k][0], heads[idx][1] - heads[k][1]) <= 0.35 * max_w
+                )
+                if same_top or same_head:
+                    duplicate = True
+                    break
+        if not duplicate:
+            kept_idxs.append(idx)
+    kept_idxs.sort()
+    out_persons = [persons[i] for i in kept_idxs]
+    out_kpts = [keypoints_list[i] for i in kept_idxs] if keypoints_list is not None else None
+    return out_persons, out_kpts
 
 
 def dedupe_prioritize_distracted(

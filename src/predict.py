@@ -31,6 +31,7 @@ from two_stage import (
     PoseBehaviorAnalyzer,
     auto_device,
     compute_stride,
+    dedupe_persons,
     dedupe_prioritize_distracted,
     extract_keypoints,
     filter_behavior_boxes,
@@ -38,6 +39,7 @@ from two_stage import (
     match_behaviors_to_persons,
     resolve_person_weights,
     resolve_pose_weights,
+    resolve_stage1_imgsz,
 )
 
 DEFAULT_FPS = 25.0  # dùng cho webcam/RTSP khi không đọc được FPS
@@ -91,7 +93,7 @@ def main():
                     help="bật chế độ 2 tầng: YOLO-Pose bắt đủ học sinh + khớp xương + best.pt")
     ap.add_argument("--conf", type=float, default=0.30, help="ngưỡng tin cậy nhóm tập trung")
     ap.add_argument("--distracted-conf", type=float, default=0.20, help="ngưỡng tin cậy nhóm mất tập trung")
-    ap.add_argument("--person-conf", type=float, default=0.25, help="ngưỡng tin cậy tầng 1 (person)")
+    ap.add_argument("--person-conf", type=float, default=0.20, help="ngưỡng tin cậy tầng 1 (person)")
     ap.add_argument("--imgsz", type=int, default=0,
                     help="kích thước ảnh suy luận (0 = tự lấy theo mô hình, mặc định fallback 800)")
     ap.add_argument("--device", default=None)
@@ -110,7 +112,6 @@ def main():
     effective_device = auto_device(args.device)
     model = YOLO(args.weights)
     effective_imgsz = args.imgsz if args.imgsz else infer_imgsz(model, fallback=800)
-    stage1_imgsz = min(effective_imgsz, 640)
     names = model.names
     state_names = list(names.values())
     state_set = set(state_names)
@@ -126,6 +127,7 @@ def main():
 
     source = int(args.source) if args.source.isdigit() else args.source
     image_input = is_image_source(source)
+    stage1_imgsz = resolve_stage1_imgsz(effective_imgsz, args.imgsz or None, effective_device, is_image=image_input)
     video_file = isinstance(source, str) and Path(source).is_file() and not image_input
     fps = source_fps(source)
     stride = compute_stride(fps, args.target_fps) if video_file else 1
@@ -152,20 +154,38 @@ def main():
 
     def infer_frame(img, dt_step: float, now_t: float):
         if stage1_model is not None:
-            p_res = stage1_model.track(
-                img, persist=True, tracker=args.tracker, classes=[0],
-                conf=args.person_conf, imgsz=stage1_imgsz, device=effective_device, verbose=False,
-            )[0]
-            persons = [
-                (
-                    int(b.id.item()) if b.id is not None else None,
-                    float(b.conf.item()),
-                    *b.xyxyn[0].tolist(),
-                )
-                for b in p_res.boxes
-            ]
+            if image_input:
+                p_res = stage1_model.predict(
+                    img, classes=[0], conf=args.person_conf,
+                    imgsz=stage1_imgsz, device=effective_device, verbose=False,
+                )[0]
+                raw_persons = [
+                    (float(b.conf.item()), *b.xyxyn[0].tolist(), idx)
+                    for idx, b in enumerate(p_res.boxes)
+                ]
+                raw_persons.sort(key=lambda item: (item[1], item[2]))
+                kpts_all = extract_keypoints(p_res) if pose_analyzer is not None else None
+                persons = [(None, p[0], p[1], p[2], p[3], p[4]) for p in raw_persons]
+                kpts_frame = [kpts_all[p[5]] for p in raw_persons] if kpts_all is not None else None
+                persons, kpts_frame = dedupe_persons(persons, kpts_frame)
+                persons = [(i + 1, *p[1:]) for i, p in enumerate(persons)]
+            else:
+                p_res = stage1_model.track(
+                    img, persist=True, tracker=args.tracker, classes=[0],
+                    conf=args.person_conf, imgsz=stage1_imgsz, device=effective_device, verbose=False,
+                )[0]
+                persons = [
+                    (
+                        int(b.id.item()) if b.id is not None else None,
+                        float(b.conf.item()),
+                        *b.xyxyn[0].tolist(),
+                    )
+                    for b in p_res.boxes
+                ]
+                kpts_frame = extract_keypoints(p_res) if pose_analyzer is not None else None
+                persons, kpts_frame = dedupe_persons(persons, kpts_frame)
             pose_signals = (
-                pose_analyzer.analyze_frame(persons, extract_keypoints(p_res), dt_step, now_t)
+                pose_analyzer.analyze_frame(persons, kpts_frame, 0.0 if image_input else dt_step, now_t)
                 if pose_analyzer is not None else None
             )
             b_res = model.predict(
@@ -183,7 +203,7 @@ def main():
                 allowed_states=state_set,
                 fallback_state=fallback_state,
                 fallback_weight=0.22,
-                include_unmatched_conf=max(args.conf, 0.35),
+                include_unmatched_conf=args.conf,
             )
         else:
             res = model.track(

@@ -25,11 +25,13 @@ from two_stage import (
     PoseBehaviorAnalyzer,
     auto_device,
     compute_stride,
+    dedupe_persons,
     dedupe_prioritize_distracted,
     extract_keypoints,
     filter_behavior_boxes,
     load_stage1_model,
     match_behaviors_to_persons,
+    resolve_stage1_imgsz,
 )
 
 VALID_TRACKERS = ("bytetrack.yaml", "botsort.yaml")
@@ -182,7 +184,7 @@ class Observation:
     def run(self, weights, source, uploaded, trial=False, *,
             conf=0.30, distracted_conf=0.20, imgsz=None, agnostic_nms=True,
             tracker="bytetrack.yaml", device=None, sample_interval=0.25,
-            pose_weights=None, person_weights=None, person_conf=0.25,
+            pose_weights=None, person_weights=None, person_conf=0.20,
             window_sec=0.8, target_fps=8.0, model_cache=None, is_image=False):
         cap = None
         live_reader = None
@@ -223,8 +225,8 @@ class Observation:
                 stage1_model, has_pose = load_stage1_model(YOLO, pose_weights, person_weights)
             pose_analyzer = PoseBehaviorAnalyzer() if has_pose else None
             effective_imgsz = imgsz if imgsz else infer_imgsz(model, fallback=800)
-            stage1_imgsz = min(effective_imgsz, 640)
             effective_device = auto_device(device)
+            stage1_imgsz = resolve_stage1_imgsz(effective_imgsz, imgsz, effective_device, is_image=image_input)
             device_kw = {"device": effective_device}
             min_conf = min(conf, distracted_conf)
             fallback_state = "looking_front" if "looking_front" in state_set else None
@@ -265,8 +267,10 @@ class Observation:
                     ]
                     raw_persons.sort(key=lambda item: (item[1], item[2]))
                     kpts_all = extract_keypoints(p_res) if pose_analyzer is not None else None
-                    persons = [(i + 1, p[0], p[1], p[2], p[3], p[4]) for i, p in enumerate(raw_persons)]
+                    persons = [(None, p[0], p[1], p[2], p[3], p[4]) for p in raw_persons]
                     kpts_ordered = [kpts_all[p[5]] for p in raw_persons] if kpts_all is not None else None
+                    persons, kpts_ordered = dedupe_persons(persons, kpts_ordered)
+                    persons = [(i + 1, *p[1:]) for i, p in enumerate(persons)]
                     pose_signals = (
                         pose_analyzer.analyze_frame(persons, kpts_ordered, 0.0, 0.0)
                         if pose_analyzer is not None else None
@@ -286,7 +290,7 @@ class Observation:
                         allowed_states=state_set,
                         fallback_state=fallback_state,
                         fallback_weight=0.22,
-                        include_unmatched_conf=max(conf, 0.35),
+                        include_unmatched_conf=conf,
                     )
                 else:
                     res = model.predict(
@@ -389,8 +393,10 @@ class Observation:
                                 )
                                 for b in p_res.boxes
                             ]
+                            kpts_frame = extract_keypoints(p_res) if pose_analyzer is not None else None
+                            persons, kpts_frame = dedupe_persons(persons, kpts_frame)
                             pose_signals = (
-                                pose_analyzer.analyze_frame(persons, extract_keypoints(p_res), dt, t)
+                                pose_analyzer.analyze_frame(persons, kpts_frame, dt, t)
                                 if pose_analyzer is not None else None
                             )
                             b_res = model.predict(
@@ -408,7 +414,7 @@ class Observation:
                                 allowed_states=state_set,
                                 fallback_state=fallback_state,
                                 fallback_weight=0.22,
-                                include_unmatched_conf=max(conf, 0.35),
+                                include_unmatched_conf=conf,
                             )
                         else:
                             res = model.track(

@@ -425,7 +425,7 @@ def main():
     parser.add_argument("--conf", type=float, default=0.30, help="ngưỡng tin cậy nhóm tập trung (0.05–0.95)")
     parser.add_argument("--distracted-conf", type=float, default=0.20,
                         help="ngưỡng tin cậy nhóm mất tập trung (0.05–0.95)")
-    parser.add_argument("--person-conf", type=float, default=0.25,
+    parser.add_argument("--person-conf", type=float, default=0.20,
                         help="ngưỡng tin cậy phát hiện học sinh ở tầng 1 (0.05–0.95)")
     parser.add_argument("--window-sec", type=float, default=0.8,
                         help="cửa sổ làm mượt hành vi theo thời gian (giây)")

@@ -26,7 +26,7 @@ Cấu hình chi tiết tại `configs/data.yaml` và `configs/behaviors.yaml`:
 Để khắc phục hiện tượng bỏ sót học sinh hoặc nhầm lẫn các tư thế gần giống nhau trên ảnh tĩnh (như cúi đầu viết bài vs ngủ gật, chống trán vs giơ tay), hệ thống kết hợp **2 tầng mô hình** trong `src/two_stage.py`:
 
 1. **Tầng 1 — Bắt đủ học sinh & 17 khớp xương (`YOLO-Pose` + Tracker)**:
-   - Dùng `yolo11n-pose.pt` (tự tải lần đầu ~6 MB; dự phòng `yolo11n.pt` nếu chạy offline) kết hợp `ByteTrack` hoặc `BoT-SORT` để gán `track_id` ổn định cho từng học sinh.
+   - Dùng `yolo11n-pose.pt` (tự tải lần đầu ~6 MB; dự phòng `yolo11n.pt` nếu chạy offline) kết hợp `ByteTrack` hoặc `BoT-SORT` để gán `track_id` ổn định cho từng học sinh; tự động chọn độ phân giải tầng 1 phù hợp (`1280px` cho ảnh tĩnh, `800px` CPU / `960px` GPU cho video, ngưỡng `--person-conf 0.20`) và lọc trùng khung lồng nhau (`dedupe_persons`) để bắt tốt học sinh ngồi cuối lớp.
    - `PoseBehaviorAnalyzer` phân tích hình học & chuyển động theo từng `track_id`:
      - **Giơ tay thật**: yêu cầu cổ tay cao vượt đầu/vai và cao hơn khuỷu tay; lọc nhầm tư thế chống trán/gãi đầu.
      - **Viết bài vs Đọc sách**: đo độ hoạt động của cổ tay (`wrist_activity`) khi cúi đầu.
