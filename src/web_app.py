@@ -1,8 +1,11 @@
 """Giao diện quan sát lớp, chỉ phục vụ trên máy chạy mô hình."""
+from __future__ import annotations
+
 import argparse
 import json
 import math
 import mimetypes
+import re
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +23,31 @@ from two_stage import auto_device, resolve_person_weights, resolve_pose_weights
 STATIC = ROOT / "web"
 LIMIT = 2 * 1024**3
 IMAGE_LIMIT = 50 * 1024**2
+TUNNEL_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\."
+    r"(?:devtunnels\.ms|ngrok-free\.app|ngrok\.io|trycloudflare\.com)$"
+)
+
+
+def _normalize_host(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return raw.split(",", 1)[0].strip().lower()
+
+
+def _strip_port(host: str) -> str:
+    if host.startswith("["):
+        return host.split("]", 1)[0] + "]"
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def _is_tunnel_host(host: str) -> bool:
+    return bool(TUNNEL_HOST_RE.fullmatch(_strip_port(host)))
+
+
+class ClassroomHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 TRAINING_PLOTS = (
@@ -99,80 +127,140 @@ def training_results_payload(weights: Path, root: Path = ROOT) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, data, mime="application/json", status=200, attachment=None):
-        if mime == "application/json":
-            data = json.dumps(data, ensure_ascii=False).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        if attachment:
-            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
-        self.end_headers()
-        self.wfile.write(data)
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def send(self, data=b"", mime="application/json", status=200, attachment=None, head_only=False):
+        if status == 204:
+            body = b""
+        elif mime == "application/json":
+            body = json.dumps(data, ensure_ascii=False).encode()
+        else:
+            body = data
+        try:
+            self.send_response(status)
+            if status != 204:
+                self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if attachment:
+                self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
+            self.end_headers()
+            if not head_only and body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _host_allowed(self, host: str) -> bool:
+        if not host:
+            return False
+        port = self.server.server_port
+        if host in {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}", "localhost", "127.0.0.1", "[::1]"}:
+            return True
+        if host in self.server.allowed_hosts or _strip_port(host) in self.server.allowed_hosts:
+            return True
+        if self.server.allow_tunnels and _is_tunnel_host(host):
+            return True
+        return False
 
     def allowed(self, mutation=False):
-        host = self.headers.get("Host", "")
-        port = self.server.server_port
-        valid = host in {f"localhost:{port}", f"127.0.0.1:{port}"}
+        host = _normalize_host(self.headers.get("Host"))
+        fwd_host = _normalize_host(
+            self.headers.get("X-Forwarded-Host") or self.headers.get("X-Original-Host")
+        )
+        valid = self._host_allowed(host)
+        if fwd_host:
+            valid &= self._host_allowed(fwd_host)
         if mutation:
-            valid &= self.headers.get("Origin", "http://" + host) == "http://" + host
             valid &= self.headers.get("X-Classroom-Request") == "1"
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin:
+                parsed = urlsplit(origin)
+                origin_host = parsed.netloc.lower()
+                allowed_origins = {host}
+                if fwd_host:
+                    allowed_origins.add(fwd_host)
+                origin_ok = parsed.scheme in {"http", "https"} and (
+                    origin_host in allowed_origins
+                    or origin_host in self.server.allowed_hosts
+                    or _strip_port(origin_host) in self.server.allowed_hosts
+                    or (self.server.allow_tunnels and _is_tunnel_host(origin_host))
+                )
+                valid &= origin_ok
         if not valid:
             self.send({"error": "Yêu cầu không hợp lệ."}, status=403)
         return valid
 
+    def do_HEAD(self):
+        self._handle_get(head_only=True)
+
     def do_GET(self):
+        self._handle_get(head_only=False)
+
+    def _handle_get(self, head_only=False):
         if not self.allowed():
             return
         path = urlsplit(self.path).path
+        if path == "/favicon.ico":
+            return self.send(status=204, head_only=head_only)
         if path in {"/", "/app.js", "/training.js", "/cleaning.js", "/style.css"}:
             file = STATIC / ("index.html" if path == "/" else path[1:])
             if not file.is_file():
-                return self.send({"error": "Không tìm thấy tệp."}, status=404)
-            return self.send(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "text/plain")
+                return self.send({"error": "Không tìm thấy tệp."}, status=404, head_only=head_only)
+            return self.send(
+                file.read_bytes(),
+                mimetypes.guess_type(file.name)[0] or "text/plain",
+                head_only=head_only,
+            )
         if path == "/api/training/results":
             try:
-                return self.send(training_results_payload(self.server.weights))
+                return self.send(training_results_payload(self.server.weights), head_only=head_only)
             except (OSError, UnicodeDecodeError) as exc:
-                return self.send({"error": f"Không thể đọc báo cáo huấn luyện. {exc}"}, status=500)
+                return self.send({"error": f"Không thể đọc báo cáo huấn luyện. {exc}"}, status=500, head_only=head_only)
         if path.startswith("/api/training/artifact/"):
             name = path.removeprefix("/api/training/artifact/")
             allowed_plots = {filename for filename, _ in TRAINING_PLOTS}
             if name in allowed_plots:
                 plot_file = find_training_file(self.server.weights, (name,))
                 if plot_file is not None:
-                    return self.send(plot_file.read_bytes(), "image/png")
-            return self.send({"error": "Không tìm thấy biểu đồ huấn luyện."}, status=404)
+                    return self.send(plot_file.read_bytes(), "image/png", head_only=head_only)
+            return self.send({"error": "Không tìm thấy biểu đồ huấn luyện."}, status=404, head_only=head_only)
         with self.server.lock:
             session = self.server.current
-            if path == "/api/status":
-                return self.send({
-                    "session": session.status if session else None,
-                    "classes": self.server.classes,
-                    "labels": self.server.labels,
-                    "ready": self.server.weights.is_file(),
-                    "weights": display_weights(self.server.weights) if self.server.weights.is_file() else "",
-                    "stage1_weights": display_weights(self.server.pose_weights) if self.server.pose_weights else (
-                        display_weights(self.server.person_weights) if self.server.person_weights else ""
-                    ),
-                    "defaults": self.server.defaults,
-                })
+            session_status = session.status if session else None
+        if path == "/api/status":
+            weights_ready = self.server.weights.is_file()
+            return self.send({
+                "session": session_status,
+                "classes": self.server.classes,
+                "labels": self.server.labels,
+                "ready": weights_ready,
+                "weights": display_weights(self.server.weights) if weights_ready else "",
+                "stage1_weights": display_weights(self.server.pose_weights) if self.server.pose_weights else (
+                    display_weights(self.server.person_weights) if self.server.person_weights else ""
+                ),
+                "defaults": self.server.defaults,
+            }, head_only=head_only)
         if session and path.startswith("/api/" + session.id + "/"):
             part = path.rsplit("/", 1)[-1]
             try:
                 if "/frame/" in path and part.isdecimal():
-                    return self.send(session.sample(int(part)))
+                    return self.send(session.sample(int(part)), head_only=head_only)
                 if session.status["phase"] in {"done", "stopped"}:
                     if part == "review":
-                        return self.send(session.review())
+                        return self.send(session.review(), head_only=head_only)
                     if part in {"frames.csv", "students.csv"}:
-                        return self.send((session.folder / part).read_bytes(), "text/csv; charset=utf-8", attachment=part)
+                        return self.send(
+                            (session.folder / part).read_bytes(),
+                            "text/csv; charset=utf-8",
+                            attachment=part,
+                            head_only=head_only,
+                        )
             except ValueError as exc:
-                return self.send({"error": str(exc)}, status=404)
-        self.send({"error": "Không tìm thấy kết quả."}, status=404)
+                return self.send({"error": str(exc)}, status=404, head_only=head_only)
+        self.send({"error": "Không tìm thấy kết quả."}, status=404, head_only=head_only)
 
     def header_int(self, name, default=0):
         raw = self.headers.get(name)
@@ -331,12 +419,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.dataset_lock.release()
             return self.send(result)
 
+        stopped = False
         with self.server.lock:
             current = self.server.current
             if current and path == f"/api/{current.id}/stop":
                 current.stop.set()
-                return self.send({"ok": True})
+                stopped = True
             active = bool(current and current.status["phase"] in {"starting", "running"})
+        if stopped:
+            return self.send({"ok": True})
 
         trial = path == "/api/training/trial"
         if path not in {"/api/start", "/api/preview"} and not trial:
@@ -389,21 +480,28 @@ class Handler(BaseHTTPRequestHandler):
             if uploaded:
                 temporary.append(Path(source))
 
+            busy_conflict = False
+            session = None
+            session_status = None
             with self.server.lock:
                 current = self.server.current
                 if current and current.status["phase"] in {"starting", "running"}:
-                    return self.send({"error": "Hãy dừng phiên đang chạy trước."}, status=409)
-                session = Observation(self.server.output, ("Chạy thử · " if trial else "") + name)
-                self.server.current = session
-                threading.Thread(
-                    target=session.run,
-                    args=(weights, source, uploaded, trial),
-                    kwargs=options,
-                    daemon=True,
-                ).start()
-                temporary.clear()  # Phiên chịu trách nhiệm dọn tệp sau khi xử lý.
-                cleanup_sessions(self.server.output, keep=self.server.max_sessions, active_id=session.id)
-                self.send(session.status)
+                    busy_conflict = True
+                else:
+                    session = Observation(self.server.output, ("Chạy thử · " if trial else "") + name)
+                    self.server.current = session
+                    session_status = session.status
+                    threading.Thread(
+                        target=session.run,
+                        args=(weights, source, uploaded, trial),
+                        kwargs=options,
+                        daemon=True,
+                    ).start()
+                    temporary.clear()  # Phiên chịu trách nhiệm dọn tệp sau khi xử lý.
+            if busy_conflict:
+                return self.send({"error": "Hãy dừng phiên đang chạy trước."}, status=409)
+            cleanup_sessions(self.server.output, keep=self.server.max_sessions, active_id=session.id)
+            self.send(session_status)
         except (ValueError, OSError) as exc:
             self.send({"error": str(exc)}, status=400)
         finally:
@@ -421,7 +519,13 @@ def main():
                         help="trọng số YOLO person dự phòng khi chạy offline (mặc định tự tìm yolo11n.pt)")
     parser.add_argument("--person-tracker", action=argparse.BooleanOptionalAction, default=True,
                         help="bật chế độ 2 tầng: YOLO-Pose bắt đủ học sinh + khớp xương + best.pt")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="địa chỉ bind máy chủ (mặc định 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--allow-tunnels", action=argparse.BooleanOptionalAction, default=True,
+                        help="cho phép truy cập qua tên miền tunnel (*.devtunnels.ms, ngrok, trycloudflare)")
+    parser.add_argument("--allow-host", action="append", default=[],
+                        help="tên miền bổ sung được phép truy cập qua reverse proxy")
     parser.add_argument("--conf", type=float, default=0.30, help="ngưỡng tin cậy nhóm tập trung (0.05–0.95)")
     parser.add_argument("--distracted-conf", type=float, default=0.20,
                         help="ngưỡng tin cậy nhóm mất tập trung (0.05–0.95)")
@@ -463,7 +567,9 @@ def main():
         person_weights = None
 
     effective_device = auto_device(args.device)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = ClassroomHTTPServer((args.host, args.port), Handler)
+    server.allow_tunnels = bool(args.allow_tunnels)
+    server.allowed_hosts = {_normalize_host(h) for h in args.allow_host if _normalize_host(h)}
     server.weights = weights
     server.pose_weights = pose_weights
     server.person_weights = person_weights

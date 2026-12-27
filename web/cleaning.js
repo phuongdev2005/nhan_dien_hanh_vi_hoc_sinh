@@ -6,7 +6,7 @@ function renderDataset(data, result) {
   if (splits.length) {
     const table = element("table");
     const heading = table.createTHead().insertRow();
-    for (const name of ["Tập", "Ảnh", ...data.classes.map(c => c.label), "Nhãn rỗng"]) {
+    for (const name of [t("clean.colSplit"), t("clean.colImages"), ...data.classes.map(c => titleOf(c.name)), t("clean.colEmptyLabels")]) {
       heading.append(element("th", name));
     }
     const body = table.createTBody();
@@ -21,7 +21,7 @@ function renderDataset(data, result) {
     result.append(wrap);
   }
   for (const detail of [...data.errors, ...data.warnings]) {
-    result.append(element("p", detail, "data-issue"));
+    result.append(element("p", trBackend(detail), "data-issue"));
   }
   const gallery = element("div", undefined, "samples");
   for (const [split, row] of splits) {
@@ -29,27 +29,24 @@ function renderDataset(data, result) {
     const item = element("figure");
     const img = element("img");
     img.src = row.sample.image;
-    img.alt = "Ảnh có khung gán nhãn trong tập " + split;
+    img.alt = t("clean.sampleAlt", { split });
     item.append(img, element("figcaption", split + " · " + row.sample.name));
     gallery.append(item);
   }
   result.append(gallery);
 }
 
-const issueLabels = {
-  all: "Tất cả", auto: "Tự động cách ly", review: "Cần xem lại", leak: "Gần trùng khác tập",
-  near: "Ảnh gần trùng", conflict: "Bản trùng khác nhãn", blur: "Ảnh mờ",
-  dark: "Ảnh tối", bright: "Ảnh quá sáng", overlap: "Khung chồng lấn",
-  edge: "Khung vượt mép", repeat: "Dòng nhãn trùng", sleeping: "Nhãn Ngủ gật",
-  looking_front: "Nhãn Nhìn bảng"
-};
+const ISSUE_KEYS = [
+  "all", "auto", "review", "leak", "near", "conflict", "blur",
+  "dark", "bright", "overlap", "edge", "repeat", "sleeping", "looking_front",
+];
 let datasetScan, cleanResult, issuePage;
 const selectedIssues = new Set();
 const pageSize = 6;
 
 async function dataRequest(action, params) {
-  const response = await api("/api/training/" + action, post({"Content-Type": "application/json"},
-    JSON.stringify({scan: datasetScan.scan, ...params})));
+  const response = await api("/api/training/" + action, post({ "Content-Type": "application/json" },
+    JSON.stringify({ scan: datasetScan.scan, ...params })));
   return response.json();
 }
 
@@ -61,16 +58,16 @@ function matchesIssue(item, filter) {
 }
 
 function updateSelection() {
-  message("selectionCount", selectedIssues.size + " mục được chọn thêm để cách ly");
+  message("selectionCount", t("clean.selectedCount", { n: selectedIssues.size }));
 }
 
 async function showPreview(container, id, label) {
   const fig = element("figure");
-  const caption = element("figcaption", "Đang tải ảnh…");
+  const caption = element("figcaption", t("clean.loadingImg"));
   fig.append(caption);
   container.append(fig);
   try {
-    const data = await dataRequest("preview", {id});
+    const data = await dataRequest("preview", { id });
     const image = element("img");
     image.alt = label;
     image.src = data.image;
@@ -86,14 +83,14 @@ function renderIssue(item) {
   const title = element("strong", item.name);
   card.append(title);
   const images = element("div", undefined, "samples");
-  if (item.preview) showPreview(images, item.id, "Ảnh đang duyệt");
-  if (item.reference != null) showPreview(images, item.reference, "Ảnh đối chiếu");
+  if (item.preview) showPreview(images, item.id, t("clean.imgCurrent"));
+  if (item.reference != null) showPreview(images, item.reference, t("clean.imgRef"));
   card.append(images);
   for (const text of [...item.errors, ...Object.values(item.notes)]) {
-    card.append(element("p", text, "data-issue"));
+    card.append(element("p", trBackend(text), "data-issue"));
   }
   if (item.errors.length) {
-    card.append(element("span", "Tự động cách ly", "auto-tag"));
+    card.append(element("span", t("clean.autoTag"), "auto-tag"));
   } else {
     const check = element("input");
     check.type = "checkbox";
@@ -104,7 +101,7 @@ function renderIssue(item) {
       updateSelection();
     };
     const label = element("label", undefined, "issue-choice");
-    label.append(check, "Cách ly");
+    label.append(check, t("clean.quarantineChoice"));
     card.append(label);
   }
   return card;
@@ -123,30 +120,44 @@ el("issueFilter").onchange = () => { issuePage = 0; renderIssues(); };
 el("prevIssues").onclick = () => { issuePage--; renderIssues(); };
 el("nextIssues").onclick = () => { issuePage++; renderIssues(); };
 
-function showScan(data) {
+function showScan(data, preserveState = false) {
   datasetScan = data;
-  const {issues, splits} = data;
+  const { issues, splits } = data;
   const total = Object.values(splits).reduce((sum, row) => sum + row.images, 0);
   const auto = issues.filter(item => item.errors.length).length;
-  message("checkStatus", "Đã quét xong. Bảng dưới đây đếm các khung hợp lệ, mỗi dòng trùng chỉ tính một lần.");
+  message("checkStatus", t("clean.scanDone"));
   renderDataset(data, el("datasetResults"));
-  const stats = [[total, "Ảnh đã quét"], [auto, "Mục tự động cách ly"], [issues.length - auto, "Mục cần xem lại"]];
+  const stats = [
+    [total, t("clean.statScanned")],
+    [auto, t("clean.statAuto")],
+    [issues.length - auto, t("clean.statReview")],
+  ];
   el("cleanSummary").replaceChildren(...stats.map(([value, label]) => {
     const stat = element("div");
-    stat.append(element("strong", value.toLocaleString("vi-VN")), label);
+    stat.append(element("strong", formatInt(value)), label);
     return stat;
   }));
   el("cleanPanel").hidden = false;
   el("reviewPanel").hidden = !issues.length;
   const filter = el("issueFilter");
+  const prevFilter = preserveState ? filter.value : "";
+  const prevPage = preserveState ? (issuePage || 0) : 0;
   filter.replaceChildren();
-  for (const [key, label] of Object.entries(issueLabels)) {
+  for (const key of ISSUE_KEYS) {
     const count = issues.filter(row => matchesIssue(row, key)).length;
-    if (count) filter.add(new Option(`${label} (${count})`, key));
+    if (count) filter.add(new Option(`${t("clean.issue." + key)} (${count})`, key));
   }
-  selectedIssues.clear();
+  if (!preserveState) selectedIssues.clear();
   updateSelection();
-  if (issues.length) filter.onchange();
+  if (issues.length) {
+    if (preserveState && [...filter.options].some(o => o.value === prevFilter)) {
+      filter.value = prevFilter;
+      issuePage = prevPage;
+      renderIssues();
+    } else {
+      filter.onchange();
+    }
+  }
 }
 
 el("checkData").onclick = async () => {
@@ -155,7 +166,7 @@ el("checkData").onclick = async () => {
   el("cleanResults").hidden = true;
   el("datasetResults").replaceChildren();
   message("cleanStatus", "");
-  message("checkStatus", "Đang kiểm tra ảnh, nhãn và tìm ảnh trùng trong ba tập…");
+  message("checkStatus", t("clean.scanning"));
   try {
     const response = await api("/api/training/check", post({}));
     showScan(await response.json());
@@ -166,22 +177,37 @@ el("checkData").onclick = async () => {
   }
 };
 
+function renderCleanResult() {
+  if (!cleanResult) return;
+  const { classes, data, report, after, quarantined, removed_rows } = cleanResult;
+  el("cleanResults").hidden = false;
+  renderDataset({ ...after, classes }, el("afterTable"));
+  message("cleanPath", t("clean.cleanPath", { data, report }));
+  const isReady = !after.error_count;
+  message("cleanStatus", t(isReady ? "clean.exportedReady" : "clean.exportedNotReady", {
+    quarantined,
+    removed: removed_rows,
+  }));
+}
+
 el("cleanData").onclick = async () => {
   el("cleanData").disabled = el("checkData").disabled = true;
   el("reviewPanel").inert = true;
-  message("cleanStatus", "Đang tạo bản sao và tách các mục cách ly…");
+  message("cleanStatus", t("clean.exporting"));
   try {
-    cleanResult = await dataRequest("clean", {selected: [...selectedIssues]});
-    const {classes, data, report, after, quarantined, removed_rows} = cleanResult;
-    el("cleanResults").hidden = false;
-    renderDataset({...after, classes}, el("afterTable"));
-    message("cleanPath", "Cấu hình " + data + " · Báo cáo " + report);
-    const ready = !after.error_count;
-    message("cleanStatus", `Đã cách ly ${quarantined} mục và bỏ ${removed_rows} dòng lặp. ` +
-      (ready ? "Lệnh huấn luyện đã chuyển sang bản sạch." : "Bản sạch còn thiếu dữ liệu. Hãy bổ sung rồi quét lại."));
+    cleanResult = await dataRequest("clean", { selected: [...selectedIssues] });
+    renderCleanResult();
+    const { data, after } = cleanResult;
+    const isReady = !after.error_count;
     const select = el("trainData");
     const name = data.split("/").at(-2);
-    select.add(new Option("Bản sạch " + name + (ready ? "" : " · Chưa đủ mẫu"), ready ? data : ""));
+    const opt = new Option(
+      isReady ? t("clean.cleanOption", { name }) : t("clean.cleanOptionIncomplete", { name }),
+      isReady ? data : "",
+    );
+    opt.dataset.cleanName = name;
+    opt.dataset.cleanReady = isReady ? "1" : "0";
+    select.add(opt);
     select.selectedIndex = select.options.length - 1;
     updateCommand();
   } catch (error) {
@@ -193,7 +219,7 @@ el("cleanData").onclick = async () => {
 };
 
 function downloadJSON(data, name) {
-  const file = new Blob([JSON.stringify(data, null, 2)], {type: "application/json"});
+  const file = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const link = element("a");
   link.href = URL.createObjectURL(file);
   link.download = name;
@@ -202,7 +228,12 @@ function downloadJSON(data, name) {
 }
 el("downloadScan").onclick = () => {
   const splits = {};
-  for (const [key, {sample, ...counts}] of Object.entries(datasetScan.splits)) splits[key] = counts;
-  downloadJSON({...datasetScan, splits}, "kiem-tra.json");
+  for (const [key, { sample, ...counts }] of Object.entries(datasetScan.splits)) splits[key] = counts;
+  downloadJSON({ ...datasetScan, splits }, t("clean.scanFile"));
 };
-el("downloadClean").onclick = () => downloadJSON(cleanResult, "lam-sach.json");
+el("downloadClean").onclick = () => downloadJSON(cleanResult, t("clean.cleanFile"));
+
+window.onLangChangeCleaning = () => {
+  if (datasetScan) showScan(datasetScan, true);
+  if (cleanResult) renderCleanResult();
+};

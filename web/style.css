@@ -110,6 +110,35 @@ nav button[aria-current] {
   color: var(--teal);
   box-shadow: inset 0 -3px var(--teal);
 }
+.lang-switch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  background: #eff5f2;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.lang-switch button {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.lang-switch button:hover:not(:disabled) {
+  background: #e0ece6;
+  color: var(--teal);
+}
+.lang-switch button[aria-pressed="true"] {
+  background: var(--teal);
+  color: #fff;
+}
 main {
   padding-bottom: 48px;
 }
@@ -289,6 +318,9 @@ dialog {
   align-items: center;
   gap: 9px;
   cursor: pointer;
+}
+.plain-text {
+  font-style: normal;
 }
 .switch input {
   position: absolute;
@@ -545,7 +577,10 @@ dialog .muted {
     padding-top: 12px;
   }
   .brand {
-    width: 100%;
+    width: auto;
+  }
+  .lang-switch {
+    margin-left: auto;
   }
   nav button {
     padding: 13px 0;
